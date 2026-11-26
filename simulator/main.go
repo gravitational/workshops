@@ -13,6 +13,9 @@
 //   - "GitHub": a simulated GitHub Enterprise Server on its own port: the
 //     Actions OIDC token issuer, the jobs' ID token endpoint, a run queue
 //     and API for the CI runner container, and workflow dispatch.
+//   - "Switch": a network switch's SSH server with an RFC 6187 X.509 host
+//     certificate (issued by the simulator CA). Users authenticate with
+//     rsa-sha2-256 keys, x509v3-rsa2048-sha256 certificates or a password.
 //
 // It runs with no CLI flags. Everything is optional and configured via env:
 //
@@ -32,6 +35,10 @@
 //	GITHUB_URL                 GHES URL (browsers, runner, OIDC issuer) (default "https://github.localhost:11443")
 //	GITHUB_REPOSITORY          simulated repo, owner/name    (default "example-org/teleport-k8s-demo")
 //	GITHUB_REPO_DIR            the simulated repo's contents (default "../github/repo")
+//	SWITCH_LISTEN_ADDR         switch SSH listen address (default ":2222")
+//	SWITCH_HOSTNAME            switch host certificate DNS name (default "switch.localhost")
+//	SWITCH_CLIENT_CA           PEM CAs for X.509 user certificates (unset: any certificate)
+//	SWITCH_PASSWORD            password for any switch user (unset: password auth disabled)
 //	SCIM_URL                   Duo SCIM base URL to push to (Duo SCIM disabled if empty)
 //	SCIM_TOKEN                 bearer token for SCIM_URL
 //	SCIM_TOKEN_FILE            file holding the bearer token; re-read each sync
@@ -41,9 +48,15 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
+	"fmt"
 	"log"
+	"math/big"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -53,6 +66,7 @@ import (
 	"time"
 
 	"simulator/github/ghes"
+	"simulator/ssh"
 )
 
 // User is a directory user known to the simulator.
@@ -142,6 +156,11 @@ type Config struct {
 
 	GitHubListenAddr string
 	GitHub           ghes.Config // Key is loaded in main
+
+	SwitchListenAddr string
+	SwitchHostname   string
+	SwitchClientCA   string
+	SwitchPassword   string
 }
 
 func env(key, def string) string {
@@ -183,6 +202,10 @@ func loadConfig() Config {
 		Repository: env("GITHUB_REPOSITORY", "example-org/teleport-k8s-demo"),
 		RepoDir:    env("GITHUB_REPO_DIR", "../github/repo"),
 	}
+	cfg.SwitchListenAddr = env("SWITCH_LISTEN_ADDR", ":2222")
+	cfg.SwitchHostname = env("SWITCH_HOSTNAME", "switch.localhost")
+	cfg.SwitchClientCA = env("SWITCH_CLIENT_CA", "")
+	cfg.SwitchPassword = os.Getenv("SWITCH_PASSWORD") // not trimmed: spaces are part of the password
 	return cfg
 }
 
@@ -255,6 +278,12 @@ func main() {
 	}
 	go github.Run(ctx)
 
+	// Simulated network switch (SSH with X.509 certificates).
+	sw, err := newSwitch(cfg)
+	if err != nil {
+		log.Fatalf("switch: %v", err)
+	}
+
 	// Duo: HTTP (in-network metadata) and HTTPS (browsers). Okta, Entra, GitHub: HTTPS only.
 	servers := []*http.Server{
 		{Addr: cfg.ListenAddr, Handler: logRequests("duo", mux)},
@@ -263,7 +292,8 @@ func main() {
 		{Addr: cfg.EntraListenAddr, Handler: logRequests("entra", entra.handler()), TLSConfig: tlsConfig},
 		{Addr: cfg.GitHubListenAddr, Handler: logRequests("github", github.Handler()), TLSConfig: tlsConfig},
 	}
-	errc := make(chan error, len(servers))
+	errc := make(chan error, len(servers)+1)
+	go func() { errc <- sw.ListenAndServe(cfg.SwitchListenAddr) }()
 	for _, srv := range servers {
 		srv.ReadHeaderTimeout = 10 * time.Second
 		go func() {
@@ -278,6 +308,7 @@ func main() {
 	log.Printf("okta: listening on %s (https); console %s; org URL %s", cfg.OktaListenAddr, cfg.OktaURL, cfg.OktaOrgURL)
 	log.Printf("entra: listening on %s (https); console %s", cfg.EntraListenAddr, cfg.EntraURL)
 	log.Printf("github: listening on %s (https); console %s; repo %s", cfg.GitHubListenAddr, cfg.GitHub.URL, cfg.GitHub.Repository)
+	log.Printf("switch: listening on %s (ssh); host certificate for %s; X.509 user CAs %q; password auth %t", cfg.SwitchListenAddr, cfg.SwitchHostname, cfg.SwitchClientCA, cfg.SwitchPassword != "")
 	printOktaWizardValues(org)
 	printEntraWizardValues(entra)
 
@@ -346,5 +377,77 @@ func printEntraWizardValues(d *entraDir) {
 		"  (skip the Azure Cloud Shell script; Teleport derives the metadata URL from these IDs)",
 	} {
 		log.Printf("entra: %s", l)
+	}
+}
+
+// newSwitch returns the simulated network switch: an SSH server whose X.509
+// host certificate is issued fresh from the simulator CA on each start.
+func newSwitch(cfg Config) (*ssh.Server, error) {
+	caKey, caCert, err := loadOrCreateKeyPair(cfg.DataDir, "ca", caCertTemplate())
+	if err != nil {
+		return nil, err
+	}
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return nil, err
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber:       big.NewInt(time.Now().UnixNano()),
+		Subject:            pkix.Name{CommonName: cfg.SwitchHostname, Organization: []string{"Simulator"}},
+		DNSNames:           []string{cfg.SwitchHostname},
+		IPAddresses:        []net.IP{net.IPv4(127, 0, 0, 1)},
+		NotBefore:          time.Now().Add(-time.Hour),
+		NotAfter:           time.Now().AddDate(1, 0, 0),
+		KeyUsage:           x509.KeyUsageDigitalSignature,
+		UnknownExtKeyUsage: []asn1.ObjectIdentifier{{1, 3, 6, 1, 5, 5, 7, 3, 22}}, // id-kp-secureShellServer
+	}, caCert, &key.PublicKey, caKey)
+	if err != nil {
+		return nil, err
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, err
+	}
+	srv := &ssh.Server{
+		HostKey:          key,
+		HostCertificates: []*x509.Certificate{cert, caCert},
+		Shell:            switchShell,
+	}
+	if cfg.SwitchPassword != "" {
+		srv.Password = func(_, password string) bool { return password == cfg.SwitchPassword }
+	}
+	if cfg.SwitchClientCA != "" {
+		pemBytes, err := os.ReadFile(cfg.SwitchClientCA)
+		if err != nil {
+			return nil, err
+		}
+		srv.ClientCAs = x509.NewCertPool()
+		if !srv.ClientCAs.AppendCertsFromPEM(pemBytes) {
+			return nil, fmt.Errorf("%s contains no certificates", cfg.SwitchClientCA)
+		}
+	}
+	return srv, nil
+}
+
+// switchShell is the switch's command line, SimOS. Like a real switch's
+// privileged EXEC mode it has a "Name#" prompt and marks unknown input with
+// a caret; the only command it knows is exit.
+func switchShell(user, identity string) ssh.Shell {
+	const prompt = "Simulator#"
+	return ssh.Shell{
+		Banner: fmt.Sprintf("\nSimulator Operating System (SimOS) Software, Version 1.0(SIM)\n"+
+			"Logged in as %s with %s.\n\n", user, identity),
+		Prompt: prompt,
+		Run: func(line string) (string, bool) {
+			cmd := strings.TrimSpace(line)
+			switch {
+			case cmd == "":
+				return "", false
+			case strings.EqualFold(cmd, "exit"):
+				return "", true
+			}
+			caret := len(prompt) + strings.Index(line, cmd)
+			return strings.Repeat(" ", caret) + "^\n% Invalid input detected at '^' marker.\n\n", false
+		},
 	}
 }
