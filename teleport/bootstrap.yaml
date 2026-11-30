@@ -79,16 +79,8 @@ spec:
   acs: https://teleport.localhost:3080/v1/webapi/saml/acs/simulator
   service_provider_issuer: https://teleport.localhost:3080/v1/webapi/saml/acs/simulator
   entity_descriptor_url: http://simulator:8080/saml/metadata
-  attributes_to_roles:
-    - name: groups
-      value: admins
-      roles: [editor, auditor, access, root-access, root-access-reviewer, db-requester]
-    - name: groups
-      value: readonly
-      roles: [readonly, db-requester]
-    - name: groups
-      value: dba
-      roles: [db-access]
+  # Users are assigned roles via Access Lists so leave mapping empty.
+  attributes_to_roles: []
 ---
 # Make the simulator the default login on the web UI and tsh.
 kind: cluster_auth_preference
