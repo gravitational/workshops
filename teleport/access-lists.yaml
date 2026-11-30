@@ -1,5 +1,23 @@
-# SCIM groups map to Access Lists by title; members are synced by the simulator.
 # Created by teleport/setup.sh (--bootstrap can't create Access Lists).
+
+# Gives Andrew the editor role at first login, before the simulator pushes the
+# SCIM groups. setup.sh adds Andrew as a member.
+kind: access_list
+version: v1
+metadata:
+  name: cluster-editors
+spec:
+  title: Cluster Admins
+  description: Cluster administrators (managed in Teleport, outside SCIM).
+  owners:
+    - name: andrew.admin@duo.example.com
+  grants:
+    roles: [editor]
+  audit:
+    recurrence:
+      frequency: 12months
+---
+# SCIM groups map to Access Lists by title; members are synced by the simulator.
 kind: access_list
 version: v1
 metadata:
@@ -27,7 +45,7 @@ spec:
   owners:
     - name: andrew.admin@duo.example.com
   grants:
-    roles: [readonly, db-requester]
+    roles: [readonly]
   audit:
     recurrence:
       frequency: 12months

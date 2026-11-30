@@ -12,6 +12,9 @@ until tctl status >/dev/null 2>&1; do echo "waiting for Teleport..."; sleep 2; d
 # Teleport may still be initializing its data dir.
 until tctl create -f /access-lists.yaml; do echo "retrying..."; sleep 2; done
 
+# Andrew can log in as an editor even before the SCIM groups are pushed.
+tctl acl users add cluster-editors andrew.admin@duo.example.com
+
 # GitHub Actions bot: role, bot and `github` join token.
 # The resources are kept generic for copying to a real setup; fill in the repository here.
 : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must be set (owner/name)}"

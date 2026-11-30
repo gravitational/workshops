@@ -45,7 +45,7 @@ spec:
       preview_as_roles: [root-access, db-access]
 ---
 # Connect to every database as the postgres superuser. Granted to the "dba"
-# group (Andrew); requestable by everyone else.
+# group (Andrew); requestable by admins.
 kind: role
 version: v7
 metadata:
