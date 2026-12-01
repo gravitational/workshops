@@ -1,0 +1,58 @@
+# This role defines what the Terraform bot may do:
+# manage Teleport roles labeled `managed-by: terraform`.
+kind: role
+version: v7
+metadata:
+  name: terraform-k8s-demo
+spec:
+  allow:
+    rules:
+      # Read access to all roles. The provider reads a role before creating
+      # it to check that it doesn't exist yet. Reading roles grants no
+      # access by itself.
+      - resources: [role]
+        verbs: [list, read]
+      # Write access only to roles with the label.
+      # The label limits which roles the bot can touch, not what those roles may grant.
+      - resources: [role]
+        verbs: [create, update, delete]
+        where: 'equals(resource.metadata.labels["managed-by"], "terraform")'
+---
+# The Machine ID bot the Terraform provider joins as.
+# It holds the role that grants role management.
+kind: bot
+version: v1
+metadata:
+  name: terraform-k8s-demo
+spec:
+  roles:
+    - terraform-k8s-demo
+---
+# Join token for the bot: lets a pod in k3s join without a stored secret.
+kind: token
+version: v2
+metadata:
+  # The name main.tf passes as the provider's join_token.
+  name: terraform-k8s-demo
+spec:
+  # Tokens for bots always carry the Bot system role.
+  roles: [Bot]
+  # The bot that a successful join authenticates as.
+  bot_name: terraform-k8s-demo
+  # Verify the pod's service account token instead of a shared secret.
+  join_method: kubernetes
+
+  kubernetes:
+    # Check the token's signature against public keys pasted here.
+    type: static_jwks
+    static_jwks:
+      # The cluster's service account signing keys (JSON Web Key Set), on one
+      # line. For your own cluster, get them with:
+      #   kubectl get --raw /openid/v1/jwks
+      # and update them if the cluster's signing key changes.
+      jwks: '${K3S_JWKS}'
+    # A pod may join only if its token's claims match one of these rules.
+    allow:
+      # Only pods running as service account teleport-terraform in namespace
+      # terraform (namespace:name).
+      - service_account: "terraform:teleport-terraform"

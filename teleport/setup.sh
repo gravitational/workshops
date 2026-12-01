@@ -1,7 +1,8 @@
 #!/busybox/sh
-# One-shot: create Access Lists, the GitHub Actions bot (role, bot and join
-# token) and install the SCIM plugin (none of which --bootstrap can create),
-# then write the SCIM bearer token to /scim/token for the simulator.
+# One-shot: create Access Lists, the GitHub Actions and Terraform bots (role,
+# bot and join token each) and install the SCIM plugin (none of which
+# --bootstrap can create), then write the SCIM bearer token to /scim/token for
+# the simulator.
 set -e
 # Runs in Teleport's network namespace, so tctl reaches Auth on localhost.
 tctl() { /usr/local/bin/tctl -c /etc/teleport/teleport.yaml "$@"; }
@@ -19,6 +20,23 @@ mkdir -p /tmp/github-actions
 sed "s|\${GITHUB_REPOSITORY}|$GITHUB_REPOSITORY|g" "/gha-demo-resources.yaml" > "/tmp/gha-demo-resources.yaml"
 tctl create -f "/tmp/gha-demo-resources.yaml"
 echo "GitHub Actions bot ready for $GITHUB_REPOSITORY"
+
+# Terraform bot: role, bot and `kubernetes` join token. The token verifies
+# pods' service account tokens against k3s's public keys, exported to
+# /kube/jwks.json by k3s-terraform-setup. Pasted with awk, not sed: the JSON
+# holds characters (/ & | + =) that a sed replacement would interpret.
+if [ ! -s /kube/jwks.json ] || ! grep -q '"keys"' /kube/jwks.json; then
+  echo "missing or invalid /kube/jwks.json (k3s's JWKS, written by k3s-terraform-setup)" >&2
+  exit 1
+fi
+tr -d '\n' < /kube/jwks.json > /tmp/k3s-jwks.json
+awk -v placeholder='${K3S_JWKS}' '
+  NR == FNR { jwks = jwks $0; next }
+  (i = index($0, placeholder)) { $0 = substr($0, 1, i - 1) jwks substr($0, i + length(placeholder)) }
+  { print }
+' /tmp/k3s-jwks.json /terraform-demo-resources.yaml > /tmp/terraform-demo-resources.yaml
+tctl create -f /tmp/terraform-demo-resources.yaml
+echo "Terraform bot ready"
 
 # Postgres TLS cert signed by Teleport's DB CA (Teleport authenticates with
 # client certs). Files must be readable by the postgres user (uid 999), and

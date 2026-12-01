@@ -135,3 +135,113 @@ are skipped. The audit log shows a failed `bot.join`.
 4. Apply `k3s/manifests/github-ci-rbac.yaml` to your Kubernetes cluster
    (namespace `demo`, and RBAC for the `github-ci` group).
 5. Make sure your Teleport proxy is reachable from GitHub-hosted runners.
+
+## Terraform → Teleport (Kubernetes join)
+
+A Kubernetes Job in the `k3s` cluster runs Terraform with the Teleport
+provider, which creates the Teleport role `terraform-demo`.
+
+The Job has no Teleport credential. The Terraform provider presents the pod's
+service account token, and authenticates to Teleport with the `kubernetes` join
+method. Teleport checks the token's signature against k3s's public keys, its
+audience, and that it belongs to the service account `teleport-terraform` in
+namespace `terraform`.
+
+The pieces:
+
+- `k3s/terraform/main.tf` is the Terraform template. It keeps its state in
+  the Secret `tfstate-default-teleport-demo` in namespace `terraform`, so each
+  run sees what earlier runs created.
+- `k3s/manifests/terraform-demo.yaml` creates namespace `terraform`, the
+  service account `teleport-terraform` (allowed only to read and write
+  Terraform's state), and the CronJob `teleport-terraform`. The CronJob never
+  runs on its own; it's the template you start Jobs from.
+- `k3s-terraform-setup` exports k3s's service account public keys (JWKS) and
+  loads `main.tf` and the mkcert CA into k3s as the ConfigMaps
+  `teleport-terraform` and `mkcert-ca`.
+- `teleport-setup` creates the bot, its role and its join token from
+  `teleport/terraform-demo-resources.yaml`, with k3s's public keys pasted in.
+
+The Job downloads the Teleport provider from `terraform.releases.teleport.dev`,
+so it needs internet access. As in the GitHub Actions demo, log in as a user
+in the `admins` group, such as `andrew.admin`.
+
+### Run the Job
+
+```
+tsh login --proxy=teleport.localhost:3080
+tsh kube login k3s
+kubectl -n terraform create job apply-1 --from=cronjob/teleport-terraform
+kubectl -n terraform logs -f job/apply-1
+```
+
+Finished Jobs and their logs are kept for an hour (up to 20 runs); list
+them with `kubectl -n terraform get jobs`. Each run needs a new Job name.
+
+### See the result in Teleport
+
+In the Teleport Web UI, open the audit log. Each run has two **Bot Joined**
+events (`bot.join`, method `kubernetes`; the provider joins more than once per
+run). Their attributes show the service account (`terraform:teleport-terraform`)
+and the pod.
+
+Next is the **Role Created** event (`role.created`) for `terraform-demo`, by
+user `bot-terraform-k8s-demo`. From the command line:
+
+```
+docker compose exec teleport tctl get role/terraform-demo
+```
+
+The role has the label `managed-by: terraform`, and `logins: [terraform-demo]`.
+
+### Run it again
+
+```
+kubectl -n terraform create job apply-2 --from=cronjob/teleport-terraform
+kubectl -n terraform logs -f job/apply-2
+```
+
+The state says the role already exists, so Terraform prints `No changes. Your
+infrastructure matches the configuration.` The bot still joins, so you see two
+more `bot.join` events, but no role event.
+
+### Notes
+
+- The provider version in `main.tf` is pinned to `19.0.1`, the default
+  `TELEPORT_VERSION`. If you run the stack with a different
+  `TELEPORT_VERSION`, change `version` in `main.tf` to match.
+- k3s's service account keys only change with a fresh k3s volume. Run `make clean`
+  followed by `make up` for Teleport's join token to pick up the new keys.
+
+### Recreate on your own cluster
+
+1. Get your cluster's service account public keys:
+
+   ```
+   kubectl get --raw /openid/v1/jwks
+   ```
+
+   In `teleport/terraform-demo-resources.yaml`, replace the `${K3S_JWKS}`
+   placeholder with that JSON on one line. Update it if the cluster's signing
+   key changes. If Teleport's Auth Service runs in the same cluster, you can
+   use `type: in_cluster` instead.
+2. Set `allow` in the join token to your service account
+   (`namespace:name`), then create the resources:
+
+   ```
+   tctl create -f teleport/terraform-demo-resources.yaml
+   ```
+3. Give the Job a projected service account token whose `audience` is your
+   Teleport cluster name and whose `expirationSeconds` is at most 1800, and
+   point the provider's `kubernetes_token_path` at it. Copy the volume and
+   mount from `k3s/manifests/terraform-demo.yaml`, and the Namespace,
+   ServiceAccount, Role and RoleBinding the state backend needs.
+4. In `main.tf`, set `addr` to your Teleport proxy address, set the
+   `namespace` of the `backend "kubernetes"` block to the namespace your Job
+   runs in (otherwise the service account's RBAC blocks access to the state),
+   and set the provider `version` to your Teleport version. Drop the
+   `hostAliases` and the mkcert CA (`SSL_CERT_DIR` and the `mkcert-ca`
+   volume) if your proxy has a publicly trusted certificate.
+5. To manage more than roles, consider giving the bot the preset
+   `terraform-provider` role (it can manage the resources the provider
+   supports, with no label scope) instead of `terraform-k8s-demo`.
