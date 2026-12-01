@@ -2,3 +2,6 @@
 /certs/
 /data/
 /license.pem
+# Terraform working files (provider binaries, lock file)
+**/.terraform/
+**/.terraform.lock.hcl
