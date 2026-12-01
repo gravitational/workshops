@@ -28,6 +28,8 @@ ssh_service:
   enabled: true
   labels:
     env: docker
+    level: stage
+    team: sre
 
 db_service:
   enabled: true
@@ -37,6 +39,8 @@ db_service:
       uri: postgres:5432   # TLS cert issued by teleport-setup
       static_labels:
         env: docker
+        level: prod
+        team: sre
 
 kubernetes_service:
   enabled: true
