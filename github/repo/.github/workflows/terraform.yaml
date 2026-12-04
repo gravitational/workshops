@@ -1,0 +1,22 @@
+name: Terraform
+on:
+  push:
+    branches: [main]
+  # Adds the "Run workflow" button on the Actions page.
+  workflow_dispatch:
+jobs:
+  apply:
+    name: Apply Teleport resources with Terraform via Machine ID
+    runs-on: ubuntu-latest
+    permissions:
+      # Lets the job request a GitHub OIDC ID token.
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: hashicorp/setup-terraform@v3
+      # The template uses an empty local backend; set its state file here.
+      # The demo runner sets TF_STATE_PATH to a directory that persists across
+      # runs. On real GitHub use a remote backend instead.
+      - run: terraform -chdir=terraform init -input=false -no-color -backend-config="path=${TF_STATE_PATH:-terraform.tfstate}"
+      - run: terraform -chdir=terraform apply -auto-approve -input=false -no-color

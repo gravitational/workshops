@@ -62,8 +62,9 @@ The pieces, all started by `docker compose up`:
 - `simulator` serves a fake GitHub Enterprise Server, with the repo
   `example-org/teleport-k8s-demo` (contents from `github/repo/`) and the Actions
   OIDC issuer.
-- `ci-runner` runs the sample GHA workflow
-  (`github/repo/.github/workflows/deploy.yaml`) with real `tbot` and `kubectl`.
+- `ci-runner` runs the sample GHA workflows: `deploy.yaml` with real `tbot`
+  and `kubectl`, and `terraform.yaml` (the Terraform demo below) with real
+  Terraform (both in `github/repo/.github/workflows/`).
   Actions such as `teleport-actions/auth-k8s` are mocks that behave similarly
   to the real ones.
 - `k3s` is the Kubernetes cluster (enrolled in Teleport as `k3s`) where the GHA
@@ -122,8 +123,9 @@ are skipped. The audit log shows a failed `bot.join`.
 
 1. Copy the contents of `github/repo/` into your own GitHub repository,
    including the hidden `.github/` directory (`cp -R github/repo/. <your
-   repo>`).
-2. In `teleport/github-actions/token.yaml`, replace the `${GITHUB_REPOSITORY}`
+   repo>`). Skip `.github/workflows/terraform.yaml` and `terraform/` unless
+   you also follow the Terraform demo's steps below.
+2. In `teleport/gha-demo-resources.yaml`, replace the `${GITHUB_REPOSITORY}`
    placeholder with your `owner/name` and delete `enterprise_server_host`
    (it's only for GitHub Enterprise Server). Then create the resources:
 
@@ -136,112 +138,126 @@ are skipped. The audit log shows a failed `bot.join`.
    (namespace `demo`, and RBAC for the `github-ci` group).
 5. Make sure your Teleport proxy is reachable from GitHub-hosted runners.
 
-## Terraform → Teleport (Kubernetes join)
+## Terraform → Teleport (simulated GHES)
 
-A Kubernetes Job in the `k3s` cluster runs Terraform with the Teleport
-provider, which creates the Teleport role `terraform-demo`.
+A second GitHub Actions workflow, **Terraform**, runs Terraform with the
+Teleport provider, which creates the Teleport role `terraform-demo`.
 
-The Job has no Teleport credential. The Terraform provider presents the pod's
-service account token, and authenticates to Teleport with the `kubernetes` join
-method. Teleport checks the token's signature against k3s's public keys, its
-audience, and that it belongs to the service account `teleport-terraform` in
-namespace `terraform`.
+The job has no Teleport credential and the repository stores no secrets. The
+Terraform provider presents the job's GitHub OIDC ID token and joins Teleport
+as the bot `terraform-gha-demo` with the `github` join method, like `tbot` in
+the Deploy workflow.
 
 The pieces:
 
-- `k3s/terraform/main.tf` is the Terraform template. It keeps its state in
-  the Secret `tfstate-default-teleport-demo` in namespace `terraform`, so each
-  run sees what earlier runs created.
-- `k3s/manifests/terraform-demo.yaml` creates namespace `terraform`, the
-  service account `teleport-terraform` (allowed only to read and write
-  Terraform's state), and the CronJob `teleport-terraform`. The CronJob never
-  runs on its own; it's the template you start Jobs from.
-- `k3s-terraform-setup` exports k3s's service account public keys (JWKS) and
-  loads `main.tf` and the mkcert CA into k3s as the ConfigMaps
-  `teleport-terraform` and `mkcert-ca`.
+- `github/repo/.github/workflows/terraform.yaml` is the workflow. It runs
+  `terraform init` and `terraform apply` on the `ci-runner`.
+- `github/repo/terraform/main.tf` is the Terraform template: the provider
+  block (`join_method = "github"`, `join_token = "terraform-gha-demo"`) and the
+  role `terraform-demo`.
 - `teleport-setup` creates the bot, its role and its join token from
-  `teleport/terraform-demo-resources.yaml`, with k3s's public keys pasted in.
+  `teleport/terraform-demo-resources.yaml`.
+- `ci-runner` keeps Terraform's state in `data/terraform-state`, so each run
+  sees what earlier runs created.
 
-The Job downloads the Teleport provider from `terraform.releases.teleport.dev`,
+The job downloads the Teleport provider from `terraform.releases.teleport.dev`,
 so it needs internet access. As in the GitHub Actions demo, log in as a user
-in the `admins` group, such as `andrew.admin`.
+in the `admins` group, such as `andrew.admin`, to view the audit log.
 
-### Run the Job
 
-```
-tsh login --proxy=teleport.localhost:3080
-tsh kube login k3s
-kubectl -n terraform create job apply-1 --from=cronjob/teleport-terraform
-kubectl -n terraform logs -f job/apply-1
-```
+### Run the workflow
 
-Finished Jobs and their logs are kept for an hour (up to 20 runs); list
-them with `kubectl -n terraform get jobs`. Each run needs a new Job name.
+1. Open https://github.localhost:11443/example-org/teleport-k8s-demo/actions.
+2. Select **Terraform**, click **Run workflow**, keep branch `main`, and click
+   **Run workflow**.
+3. Open the run. The `terraform init` step installs the Teleport provider
+   `v19.0.1`. The `terraform apply` step plans the role and ends with
+   `Apply complete! Resources: 1 added, 0 changed, 0 destroyed.`
 
 ### See the result in Teleport
 
 In the Teleport Web UI, open the audit log. Each run has two **Bot Joined**
-events (`bot.join`, method `kubernetes`; the provider joins more than once per
-run). Their attributes show the service account (`terraform:teleport-terraform`)
-and the pod.
+events. Their attributes are the job's claims, including `workflow: Terraform`.
 
 Next is the **Role Created** event (`role.created`) for `terraform-demo`, by
-user `bot-terraform-k8s-demo`. From the command line:
-
-```
-docker compose exec teleport tctl get role/terraform-demo
-```
+user `bot-terraform-gha-demo`.
 
 The role has the label `managed-by: terraform`, and `logins: [terraform-demo]`.
 
 ### Run it again
 
+Run the **Terraform** workflow again. The state says the role already exists,
+so Terraform prints `No changes. Your infrastructure matches the
+configuration.` The bot still joins, so you see two more `bot.join` events,
+but no role event.
+
+### Change the role
+
+In `github/repo/terraform/main.tf`, add a login to the role:
+
 ```
-kubectl -n terraform create job apply-2 --from=cronjob/teleport-terraform
-kubectl -n terraform logs -f job/apply-2
+    allow = { logins = ["terraform-demo", "terraform-extra"] }
 ```
 
-The state says the role already exists, so Terraform prints `No changes. Your
-infrastructure matches the configuration.` The bot still joins, so you see two
-more `bot.join` events, but no role event.
+Run the workflow again. The runner copies `github/repo/` from disk into each
+job, so the run picks up the edit without a commit: Terraform updates the role
+in place and prints `Apply complete! Resources: 0 added, 1 changed, 0
+destroyed.` The audit log shows the update as another **Role Created** event
+(`role.created`), and `tctl get role/terraform-demo` lists both logins.
+
+To undo it, remove `"terraform-extra"` from the line again and run the
+workflow once more.
+
+### What the bot may do
+
+The bot's role, `terraform-gha-demo`, can read all roles, but can only create,
+update or delete roles with the label `managed-by: terraform`.
+
+### Who can join as the bot
+
+The join token only allows the workflow named `Terraform`, on
+`refs/heads/main` of `example-org/teleport-k8s-demo`:
+
+- Run the **Terraform** workflow on branch `dev`. The `terraform apply` step
+  fails with `id token claims did not match any allow rules`, and the role and
+  state are unchanged. The audit log shows a failed `bot.join`.
+- A job in the **Deploy** workflow gets a valid ID token for the same
+  repository and branch, but can't join as `terraform-gha-demo`: its token's
+  `workflow` claim is `Deploy`.
 
 ### Notes
 
 - The provider version in `main.tf` is pinned to `19.0.1`, the default
   `TELEPORT_VERSION`. If you run the stack with a different
   `TELEPORT_VERSION`, change `version` in `main.tf` to match.
-- k3s's service account keys only change with a fresh k3s volume. Run `make clean`
-  followed by `make up` for Teleport's join token to pick up the new keys.
+- The state lives in `data/terraform-state` on your machine (the runner sets
+  `TF_STATE_PATH`), so it survives restarts of `ci-runner`. `make clean`
+  deletes it along with the rest of `./data`. On real GitHub, each job starts
+  in a fresh workspace, so use a remote backend such as S3.
 
-### Recreate on your own cluster
+### Recreate on real GitHub
 
-1. Get your cluster's service account public keys:
-
-   ```
-   kubectl get --raw /openid/v1/jwks
-   ```
-
-   In `teleport/terraform-demo-resources.yaml`, replace the `${K3S_JWKS}`
-   placeholder with that JSON on one line. Update it if the cluster's signing
-   key changes. If Teleport's Auth Service runs in the same cluster, you can
-   use `type: in_cluster` instead.
-2. Set `allow` in the join token to your service account
-   (`namespace:name`), then create the resources:
+1. Copy `github/repo/.github/workflows/terraform.yaml` and the
+   `github/repo/terraform/` directory into your own GitHub repository.
+2. In `teleport/terraform-demo-resources.yaml`, replace the
+   `${GITHUB_REPOSITORY}` placeholder with your `owner/name` and delete
+   `enterprise_server_host` (it's only for GitHub Enterprise Server). Then
+   create the resources:
 
    ```
    tctl create -f teleport/terraform-demo-resources.yaml
    ```
-3. Give the Job a projected service account token whose `audience` is your
-   Teleport cluster name and whose `expirationSeconds` is at most 1800, and
-   point the provider's `kubernetes_token_path` at it. Copy the volume and
-   mount from `k3s/manifests/terraform-demo.yaml`, and the Namespace,
-   ServiceAccount, Role and RoleBinding the state backend needs.
-4. In `main.tf`, set `addr` to your Teleport proxy address, set the
-   `namespace` of the `backend "kubernetes"` block to the namespace your Job
-   runs in (otherwise the service account's RBAC blocks access to the state),
-   and set the provider `version` to your Teleport version. Drop the
-   `hostAliases` and the mkcert CA (`SSL_CERT_DIR` and the `mkcert-ca`
-   volume) if your proxy has a publicly trusted certificate.
-5. To manage more than roles, consider giving the bot the preset
-   `terraform-provider` role (it can manage the resources the provider
-   supports, with no label scope) instead of `terraform-k8s-demo`.
+3. In `main.tf`, set `addr` to your Teleport proxy address and the provider
+   `version` to your Teleport version.
+4. Replace the empty `backend "local" {}` in `main.tf` with a remote backend
+   (such as `backend "s3"`, with `use_lockfile = true` to lock the state;
+   this needs Terraform 1.10 or later), and remove the `-backend-config`
+   option from the workflow's `terraform init`. The job then needs access to
+   the bucket without a stored secret: add an
+   `aws-actions/configure-aws-credentials@v6` step before `terraform init`
+   that assumes an IAM role trusted through GitHub's OIDC provider in AWS
+   (the job already has `id-token: write`). The Teleport workshop docs page "Run
+   Terraform from GitHub Actions" has a full example.
+5. Make sure your Teleport proxy is reachable from GitHub-hosted runners.
+6. To manage more than roles, consider giving the bot the preset
+   `terraform-provider` role.
