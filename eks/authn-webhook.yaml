@@ -1,0 +1,18 @@
+# The eks-demo API server's webhook token authenticator: the AWS simulator
+# checks EKS tokens ("k8s-aws-v1." + presigned sts:GetCallerIdentity) against
+# the cluster's access entries, as EKS does.
+apiVersion: v1
+kind: Config
+clusters:
+  - name: aws-simulator
+    cluster:
+      certificate-authority: /simulator-ca/simulator-ca.crt
+      server: https://simulator:12443/_eks/clusters/workshop-eks/authenticate
+users:
+  - name: kube-apiserver
+contexts:
+  - name: webhook
+    context:
+      cluster: aws-simulator
+      user: kube-apiserver
+current-context: webhook
