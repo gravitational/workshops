@@ -35,7 +35,7 @@ func main() {
 		client:  &runner.Client{BaseURL: baseURL, HTTP: &http.Client{Timeout: 60 * time.Second}},
 		repoDir: cmp.Or(os.Getenv("GITHUB_REPO_DIR"), "/github-repo"),
 		workDir: cmp.Or(os.Getenv("RUNNER_WORK_DIR"), "/tmp/runner"),
-		actions: runner.DefaultActions("tbot", "kubectl"),
+		actions: runner.DefaultActions("tbot", "kubectl", "terraform"),
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

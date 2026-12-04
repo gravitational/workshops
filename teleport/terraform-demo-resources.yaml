@@ -3,7 +3,7 @@
 kind: role
 version: v7
 metadata:
-  name: terraform-k8s-demo
+  name: terraform-gha-demo
 spec:
   allow:
     rules:
@@ -23,36 +23,39 @@ spec:
 kind: bot
 version: v1
 metadata:
-  name: terraform-k8s-demo
+  name: terraform-gha-demo
 spec:
   roles:
-    - terraform-k8s-demo
+    - terraform-gha-demo
 ---
-# Join token for the bot: lets a pod in k3s join without a stored secret.
+# Join token for the bot: lets the Terraform workflow's job join without a
+# stored secret, by presenting its GitHub-signed OIDC ID token.
 kind: token
 version: v2
 metadata:
   # The name main.tf passes as the provider's join_token.
-  name: terraform-k8s-demo
+  name: terraform-gha-demo
 spec:
   # Tokens for bots always carry the Bot system role.
   roles: [Bot]
   # The bot that a successful join authenticates as.
-  bot_name: terraform-k8s-demo
-  # Verify the pod's service account token instead of a shared secret.
-  join_method: kubernetes
+  bot_name: terraform-gha-demo
+  # Verify the job's GitHub Actions ID token instead of a shared secret.
+  join_method: github
 
-  kubernetes:
-    # Check the token's signature against public keys pasted here.
-    type: static_jwks
-    static_jwks:
-      # The cluster's service account signing keys (JSON Web Key Set), on one
-      # line. For your own cluster, get them with:
-      #   kubectl get --raw /openid/v1/jwks
-      # and update them if the cluster's signing key changes.
-      jwks: '${K3S_JWKS}'
-    # A pod may join only if its token's claims match one of these rules.
+  github:
+    # The GitHub Enterprise Server whose OIDC issuer
+    # (https://<host>/_services/token) signs the ID tokens.
+    # (The emulated server in this demo)
+    enterprise_server_host: github.localhost:11443
+    # A job may join only if its token's claims match one of these rules.
     allow:
-      # Only pods running as service account teleport-terraform in namespace
-      # terraform (namespace:name).
-      - service_account: "terraform:teleport-terraform"
+      # Only workflows in this repository (owner/name)...
+      - repository: ${GITHUB_REPOSITORY}
+        # ...running on a branch (not a tag)...
+        ref_type: branch
+        # ...only on main, so a run from another branch is rejected...
+        ref: refs/heads/main
+        # ...and only from the workflow named Terraform, so another workflow
+        # in the repository (such as Deploy) can't act as this bot.
+        workflow: Terraform

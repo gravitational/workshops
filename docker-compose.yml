@@ -17,24 +17,19 @@ name: teleport
 #                    kubernetes_service; applies k3s/manifests on start
 #   k3s-kubeconfig   one-shot: points k3s's admin kubeconfig at https://k3s:6443
 #                    for Teleport
-#   k3s-terraform-setup
-#                    one-shot: exports k3s's service account keys (JWKS) for
-#                    the Terraform join token, and gives the Terraform Job its
-#                    template and the mkcert CA as ConfigMaps
 #   ci-runner        the simulated GitHub Actions runner: runs dispatched
-#                    workflows (tbot + kubectl) against Teleport and k3s
+#                    workflows (tbot + kubectl, Terraform) against Teleport
+#                    and k3s
 #
 # Prerequisite: `make certs` (browser-trusted TLS certs in ./certs, via mkcert).
 #
 # Each *.localhost name is also a network alias, and container ports match
 # host ports, so the same URL works in the browser (*.localhost is loopback)
-# and between containers (Docker DNS answers the alias). Pods in k3s can't use
-# Docker's DNS, so Teleport also has a fixed IP (172.31.250.10) that the
-# Terraform Job maps teleport.localhost to (k3s/manifests/terraform-demo.yaml).
+# and between containers (Docker DNS answers the alias).
 #
 # The simulated GitHub repo is GITHUB_REPOSITORY (default
 # example-org/teleport-k8s-demo); set it in the environment or .env to match
-# your own repo. Both the simulator and the join token use it.
+# your own repo. Both the simulator and the join tokens use it.
 #
 # All state lives in ./data, plus the k3s-data volume. Bootstrap resources
 # only apply on first start. To start over:
@@ -101,8 +96,6 @@ services:
     restart: unless-stopped
     networks:
       default:
-        # Pods in k3s reach Teleport here (hostAliases in terraform-demo.yaml)
-        ipv4_address: 172.31.250.10
         aliases:
           - teleport.localhost
     depends_on:
@@ -141,20 +134,17 @@ services:
     depends_on:
       teleport:
         condition: service_healthy   # Auth must be up before tctl runs
-      k3s-terraform-setup:
-        condition: service_completed_successfully   # wrote k3s's JWKS
     network_mode: service:teleport   # tctl talks to Auth on localhost
     entrypoint: ["/busybox/sh", "/setup.sh"]
     environment:
       SSL_CERT_DIR: /etc/ssl/certs:/mkcert-ca   # tctl dials the proxy's mkcert cert
-      GITHUB_REPOSITORY: ${GITHUB_REPOSITORY:-example-org/teleport-k8s-demo}   # the join token allows this repo
+      GITHUB_REPOSITORY: ${GITHUB_REPOSITORY:-example-org/teleport-k8s-demo}   # the join tokens allow this repo
     volumes:
       - ./teleport/teleport.yaml:/etc/teleport/teleport.yaml:ro
       - ./teleport/setup.sh:/setup.sh:ro
       - ./teleport/access-lists.yaml:/access-lists.yaml:ro
       - ./teleport/gha-demo-resources.yaml:/gha-demo-resources.yaml:ro
       - ./teleport/terraform-demo-resources.yaml:/terraform-demo-resources.yaml:ro
-      - ./data/kube:/kube:ro   # jwks.json, written by k3s-terraform-setup
       - ./data/teleport:/var/lib/teleport
       - ./data/scim-token:/scim
       - ./data/pg-certs:/pg-certs
@@ -231,47 +221,8 @@ services:
       - ./data/k3s-kubeconfig:/k3s:ro
       - ./data/kube:/kube
 
-  # The Terraform demo's cluster side needs two things from outside k3s: its
-  # template (main.tf) and the mkcert CA, as ConfigMaps for the Job; and
-  # Teleport needs k3s's service account public keys (JWKS) to verify the
-  # Job's token. Safe to re-run: everything is applied, not created.
-  k3s-terraform-setup:
-    image: rancher/k3s:v1.33.13-k3s2   # for kubectl and a shell
-    container_name: k3s-terraform-setup
-    depends_on:
-      k3s-kubeconfig:
-        condition: service_completed_successfully   # kubeconfig for https://k3s:6443
-    entrypoint: ["/bin/sh", "-ec"]
-    command:
-      - |
-        # Public keys only; teleport-setup pastes them into the join token.
-        kubectl get --raw /openid/v1/jwks > /kube/jwks.json.tmp
-        grep -q '"keys"' /kube/jwks.json.tmp
-        mv /kube/jwks.json.tmp /kube/jwks.json
-        # k3s creates namespace terraform from k3s/manifests; wait for it.
-        i=0
-        until kubectl get namespace terraform >/dev/null 2>&1; do
-          i=$$((i + 1))
-          if [ "$$i" -gt 60 ]; then
-            echo "namespace terraform not created (k3s/manifests/terraform-demo.yaml)" >&2
-            exit 1
-          fi
-          echo "waiting for namespace terraform..."
-          sleep 2
-        done
-        kubectl -n terraform create configmap mkcert-ca --from-file=ca.pem=/mkcert-ca/mkcert-ca.pem \
-          --dry-run=client -o yaml | kubectl apply -f -
-        kubectl -n terraform create configmap teleport-terraform --from-file=main.tf=/terraform/main.tf \
-          --dry-run=client -o yaml | kubectl apply -f -
-    environment:
-      KUBECONFIG: /kube/kubeconfig.yaml
-    volumes:
-      - ./data/kube:/kube   # kubeconfig from k3s-kubeconfig; writes jwks.json here
-      - ./k3s/terraform:/terraform:ro
-      - ./certs/ca:/mkcert-ca:ro
-
   # Runs the GHES's queued workflow runs. Holds no Teleport credentials: each
-  # job's tbot joins with the run's GitHub ID token.
+  # job's tbot or Terraform provider joins with the run's GitHub ID token.
   ci-runner:
     build:
       context: ./simulator
@@ -283,23 +234,16 @@ services:
       simulator:
         condition: service_healthy
       teleport-setup:
-        condition: service_completed_successfully   # bot, role and join token exist
+        condition: service_completed_successfully   # bots, roles and join tokens exist
     environment:
       GITHUB_URL: https://github.localhost:11443
       SSL_CERT_DIR: /etc/ssl/certs:/mkcert-ca   # trust the GHES's and Teleport's mkcert certs
+      TF_STATE_PATH: /terraform-state/teleport-demo.tfstate   # the Terraform workflow's local backend
+      CHECKPOINT_DISABLE: "1"   # Terraform skips its version-check call and notice
     volumes:
       - ./github/repo:/github-repo:ro           # checked out into each job's workspace
       - ./certs/ca:/mkcert-ca:ro
-
-# A fixed subnet, so Teleport's address (above) is known in advance. Other
-# containers get dynamic addresses from the upper half, which keeps them off
-# Teleport's.
-networks:
-  default:
-    ipam:
-      config:
-        - subnet: 172.31.250.0/24
-          ip_range: 172.31.250.128/25
+      - ./data/terraform-state:/terraform-state # Terraform state persists across jobs and restarts
 
 volumes:
   go-cache:
