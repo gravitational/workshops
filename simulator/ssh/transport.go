@@ -166,7 +166,7 @@ func agree(client, server []string) (string, error) {
 // already arrived.
 func (c *conn) kex(clientInit []byte) error {
 	ours := kexInitMsg{
-		KexAlgos: kexAlgos, HostKeyAlgos: hostKeyAlgos,
+		KexAlgos: kexAlgos, HostKeyAlgos: c.hostAlgos,
 		CiphersClientServer: ciphers, CiphersServerClient: ciphers,
 		MACsClientServer: macs, MACsServerClient: macs,
 		CompressionClientServer: []string{"none"}, CompressionServerClient: []string{"none"},
@@ -192,7 +192,7 @@ func (c *conn) kex(clientInit []byte) error {
 		client, server []string
 	}{
 		{&kexAlgo, theirs.KexAlgos, kexAlgos},
-		{&hostAlgo, theirs.HostKeyAlgos, hostKeyAlgos},
+		{&hostAlgo, theirs.HostKeyAlgos, c.hostAlgos},
 		{&cipherIn, theirs.CiphersClientServer, ciphers},
 		{&cipherOut, theirs.CiphersServerClient, ciphers},
 		{new(string), theirs.CompressionClientServer, []string{"none"}},
@@ -232,7 +232,7 @@ func (c *conn) kex(clientInit []byte) error {
 	}
 	k := new(big.Int).SetBytes(secret)
 	K := gossh.Marshal(struct{ K *big.Int }{k})
-	hostKey := c.srv.hostKey(hostAlgo)
+	hostKey := c.hostKey(hostAlgo)
 	serverPub := priv.PublicKey().Bytes()
 	H := sha256.Sum256(gossh.Marshal(struct {
 		VC, VS, IC, IS, KS, QC, QS []byte
@@ -242,7 +242,7 @@ func (c *conn) kex(clientInit []byte) error {
 	if first {
 		c.sessionID = H[:]
 	}
-	sig, err := c.srv.signHost(hostAlgo, H[:])
+	sig, err := c.signHost(hostAlgo, H[:])
 	if err != nil {
 		return err
 	}
@@ -265,7 +265,7 @@ func (c *conn) kex(clientInit []byte) error {
 			N     uint32 `sshtype:"7"`
 			Name  string
 			Value string
-		}{1, "server-sig-algs", strings.Join(userAuthAlgos, ",")}); err != nil {
+		}{1, "server-sig-algs", strings.Join(c.userAlgos, ",")}); err != nil {
 			return err
 		}
 	}

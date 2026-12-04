@@ -7,10 +7,15 @@ name: teleport
 #                      Entra ID tenant (wizard)   https://entra.localhost:10443
 #                      GitHub Enterprise Server   https://github.localhost:11443
 #                        (Actions OIDC issuer for Teleport's `github` join)
-#   teleport         Auth + Proxy + Node + DB, bootstrapped  https://teleport.localhost:3080
+#                      Cisco ISE                  https://ise.localhost:12443
+#                      an IOS XE switch it lists  SSH on port 22
+#   teleport         Auth + Proxy + Node + DB + App + Discovery, bootstrapped
+#                    https://teleport.localhost:3080. Built from source by
+#                    `make teleport-image` (TELEPORT_IMAGE picks another)
 #   teleport-setup   one-shot: creates Access Lists, the GitHub Actions bot,
 #                    role and join token, installs the SCIM plugin, shares the
-#                    SCIM token with the simulator, and issues Postgres's TLS cert
+#                    SCIM token with the simulator, issues Postgres's TLS cert,
+#                    and creates the Cisco ISE integration and discovery config
 #   postgres         reached only through Teleport (cert auth)
 #   k3s              Kubernetes cluster `k3s`, reached through Teleport's
 #                    kubernetes_service; applies k3s/manifests on start
@@ -46,6 +51,7 @@ services:
       - "10443:443"   # Entra ID tenant (browser only; Teleport uses the Microsoft names)
       # GitHub Enterprise Server (browser; the runner and Teleport use the network)
       - "127.0.0.1:11443:11443"
+      - "127.0.0.1:12443:12443"   # Cisco ISE status page (simulator CA, not mkcert)
     networks:
       default:
         aliases:
@@ -53,6 +59,7 @@ services:
           - okta.localhost                          # Teleport calls the Okta API here
           - entra.localhost
           - github.localhost                        # Teleport fetches the Actions OIDC keys here
+          - ise.localhost                           # Teleport's Cisco ISE integration calls the API here
           # Teleport only calls Microsoft's real hostnames for Entra ID, so on
           # this network they resolve to the simulator (port 443).
           - login.microsoftonline.com
@@ -73,6 +80,13 @@ services:
       GITHUB_REPO_DIR: /github-repo
       SCIM_URL: https://teleport.localhost:3080/v1/webapi/scim/scim
       SCIM_TOKEN_FILE: /scim/token                  # written by teleport-setup
+      # Cisco ISE and its switch. Discovery provisions devices on port 22 at
+      # the address ISE lists: this container's IP.
+      ISE_LISTEN_ADDR: ":12443"
+      ISE_CLIENT_CA: /cisco-ise-ca/ca.pem           # the integration's CA, exported by teleport-setup
+      ISE_ADMIN_USERS: teleport                     # the integration's api_username
+      SWITCH_LISTEN_ADDR: ":22"
+      SWITCH_PASSWORD: ${SWITCH_PASSWORD:-}         # optional local login, for looking around
     volumes:
       - ./simulator:/src:ro
       - ./github/repo:/github-repo:ro               # the simulated repo's contents
@@ -80,6 +94,7 @@ services:
       - ./data/simulator:/data                      # IdP keys, CA, Okta state
       - ./data/simulator-ca:/ca
       - ./data/scim-token:/scim:ro
+      - ./data/cisco-ise-ca:/cisco-ise-ca:ro
       - ./certs:/certs:ro
       - ./certs/ca:/mkcert-ca:ro
     healthcheck:                                    # first start compiles; give it time
@@ -88,7 +103,7 @@ services:
       start_period: 120s
 
   teleport:
-    image: ${TELEPORT_IMAGE:-public.ecr.aws/gravitational/teleport-ent-distroless-debug:19.0.1}
+    image: ${TELEPORT_IMAGE:-teleport-ent:cisco-discovery}
     container_name: teleport
     hostname: teleport
     restart: unless-stopped
@@ -127,7 +142,7 @@ services:
       start_period: 120s
 
   teleport-setup:
-    image: ${TELEPORT_IMAGE:-public.ecr.aws/gravitational/teleport-ent-distroless-debug:19.0.1}
+    image: ${TELEPORT_IMAGE:-teleport-ent:cisco-discovery}
     container_name: teleport-setup
     depends_on:
       teleport:
@@ -142,6 +157,8 @@ services:
       - ./teleport/setup.sh:/setup.sh:ro
       - ./teleport/access-lists.yaml:/access-lists.yaml:ro
       - ./teleport/gha-demo-resources.yaml:/gha-demo-resources.yaml:ro
+      - ./teleport/cisco-ise.yaml:/cisco-ise.yaml:ro
+      - ./data/cisco-ise-ca:/cisco-ise-ca
       - ./data/teleport:/var/lib/teleport
       - ./data/scim-token:/scim
       - ./data/pg-certs:/pg-certs

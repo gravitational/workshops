@@ -28,6 +28,22 @@ tools may not. As Administrator, add this line to
 Place a valid `license.pem` file in the same directory as the Docker Compose
 stack.
 
+### Teleport Image
+
+Teleport runs from `teleport-ent:cisco-discovery`, built from source with the
+`charles/cisco-discovery` branch of `gravitational/core` (for Cisco ISE
+discovery). Building it needs what any Teleport web UI build needs (pnpm and
+the Rust wasm toolchain) plus Docker:
+
+```
+git -C ~/src/core fetch origin charles/cisco-discovery
+git -C ~/src/core worktree add ../core-cisco-discovery origin/charles/cisco-discovery
+make teleport-image TELEPORT_SRC=~/src/core-cisco-discovery
+```
+
+To run a release instead, set `TELEPORT_IMAGE`, for example
+`make up TELEPORT_IMAGE=public.ecr.aws/gravitational/teleport-ent-distroless-debug:19.0.1`.
+
 ## Run
 
 Run `make up` or `docker compose up` to start the workshop environments. The
@@ -49,6 +65,23 @@ and GitHub Enterprise Server.
 | Okta     | https://okta.localhost:9443     | https://okta.localhost:9443/sso/saml/metadata  |
 | Entra ID | https://entra.localhost:10443   | https://entra.localhost:10443/sso/saml/metadata |
 | GitHub   | https://github.localhost:11443  | https://github.localhost:11443/_services/token/.well-known/openid-configuration |
+| Cisco ISE | https://ise.localhost:12443    | (status page; signed by the simulator CA, so the browser warns) |
+
+## Cisco ISE Discovery
+
+The simulator also runs a Cisco ISE (ERS and Device Admin APIs) and the IOS XE
+switch it lists as network device `Simulator`, with SSH on port 22 of the
+simulator container. `teleport-setup` creates the `cisco-ise` integration and
+discovery config from `teleport/cisco-ise.yaml` and exports the integration's
+CA to `./data/cisco-ise-ca`, which the simulated ISE trusts for API client
+certificates. The Discovery Service (group `docker`, polling every minute)
+then reads the inventory, sets up ISE's provisioning access, logs in to the
+switch with a temporary ISE user and enrolls it.
+
+Watch it with `docker compose logs -f simulator` (ISE API calls and TACACS+
+decisions) and see the result with
+`docker compose exec teleport tctl get discovery_config/cisco-ise`. Set
+`SWITCH_PASSWORD` to also allow a local login to the switch (any user name).
 
 ## GitHub Actions → Kubernetes (simulated GHES)
 

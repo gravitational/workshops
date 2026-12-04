@@ -27,8 +27,14 @@ var microsoftNames = []string{"login.microsoftonline.com", "graph.microsoft.com"
 // the Microsoft names it covers everything else too, as a fallback when no
 // trusted (mkcert) certificate is configured.
 var internalNames = append([]string{
-	"localhost", "duo.localhost", "okta.localhost", "entra.localhost", "simulator",
+	"localhost", "duo.localhost", "okta.localhost", "entra.localhost", "simulator", "ise.localhost",
 }, microsoftNames...)
+
+// internalOnlyNames are always served with the internal simulator CA: the
+// Microsoft names, and ISE, whose server certificate (like a real ISE's) is
+// from a private CA that Teleport trusts (SSL_CERT_DIR, or the integration's
+// ca_cert).
+var internalOnlyNames = append([]string{"ise.localhost"}, microsoftNames...)
 
 func caCertTemplate() *x509.Certificate {
 	return &x509.Certificate{
@@ -90,9 +96,9 @@ func serverTLSConfig(dataDir, exportDir, certFile, keyFile string) (*tls.Config,
 	if err != nil {
 		return nil, fmt.Errorf("load %s: %w", certFile, err)
 	}
-	log.Printf("tls: serving %s (internal CA only for %s)", certFile, strings.Join(microsoftNames, ", "))
+	log.Printf("tls: serving %s (internal CA only for %s)", certFile, strings.Join(internalOnlyNames, ", "))
 	return &tls.Config{GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-		if slices.Contains(microsoftNames, strings.ToLower(hello.ServerName)) {
+		if slices.Contains(internalOnlyNames, strings.ToLower(hello.ServerName)) {
 			return internal, nil
 		}
 		return &trusted, nil

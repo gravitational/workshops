@@ -10,11 +10,13 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 )
 
-// Shell is a line-oriented command line. The server prints Banner and
-// Prompt, echoes and edits what the user types, and calls Run for each line.
+// Shell is a line-oriented command line. The server prints Banner and the
+// prompt, echoes and edits what the user types, and calls Run for each line.
 type Shell struct {
 	Banner string
-	Prompt string
+	// Prompt returns the prompt printed after the banner and after each
+	// line's output. It may be empty, e.g. while output asks a question.
+	Prompt func() string
 	// Run returns line's output, and whether the session ends after it.
 	// Output uses "\n" line endings.
 	Run func(line string) (output string, exit bool)
@@ -24,7 +26,8 @@ const maxLine = 1024
 
 type channel struct {
 	peer   uint32
-	pty    bool   // the client asked for a terminal: echo input, end lines with \r\n
+	pty    bool   // the client asked for a terminal: end lines with \r\n
+	echo   bool   // echo input: a terminal without ECHO turned off
 	shell  *Shell // set once a shell or exec request starts
 	closed bool   // we sent CHANNEL_CLOSE
 	line   []byte // the line being typed
@@ -33,7 +36,7 @@ type channel struct {
 }
 
 // sessions serves session channels until the client disconnects.
-func (c *conn) sessions(user, identity string) error {
+func (c *conn) sessions(sess Session) error {
 	channels := map[uint32]*channel{}
 	var nextID uint32
 	for {
@@ -118,7 +121,7 @@ func (c *conn) sessions(user, identity string) error {
 			}
 			start := (m.Request == "shell" || m.Request == "exec") && ch.shell == nil && !ch.closed
 			if m.Request == "pty-req" {
-				ch.pty = true
+				ch.pty, ch.echo = true, ptyEcho(m.Payload)
 			}
 			if m.WantReply {
 				reply := byte(100) // CHANNEL_FAILURE
@@ -132,16 +135,17 @@ func (c *conn) sessions(user, identity string) error {
 			if !start {
 				continue
 			}
-			sh := c.srv.Shell(user, identity)
+			sh := c.srv.Shell(sess)
 			ch.shell = &sh
 			if m.Request == "shell" {
-				err = c.output(ch, sh.Banner+sh.Prompt)
+				err = c.output(ch, sh.Banner+sh.Prompt())
 			} else {
 				// Show the command as if typed at the prompt, then exit.
 				var cmd struct{ Command string }
 				gossh.Unmarshal(m.Payload, &cmd)
+				prompt := sh.Prompt()
 				out, _ := sh.Run(cmd.Command)
-				if err = c.output(ch, sh.Prompt+cmd.Command+"\n"+out); err == nil {
+				if err = c.output(ch, prompt+cmd.Command+"\n"+out); err == nil {
 					err = c.exit(ch)
 				}
 			}
@@ -169,12 +173,13 @@ func (c *conn) sessions(user, identity string) error {
 	}
 }
 
-// input is the line discipline: it echoes typed characters (with a pty),
-// handles backspace, skips escape sequences, and runs each complete line.
+// input is the line discipline: it echoes typed characters (with a pty
+// that hasn't turned ECHO off), handles backspace, skips escape sequences,
+// and runs each complete line.
 func (c *conn) input(ch *channel, data []byte) error {
 	var out []byte
 	echo := func(s string) {
-		if ch.pty {
+		if ch.echo {
 			out = append(out, s...)
 		}
 	}
@@ -196,7 +201,7 @@ func (c *conn) input(ch *channel, data []byte) error {
 				}
 				return c.exit(ch)
 			}
-			out = append(out, ch.shell.Prompt...)
+			out = append(out, ch.shell.Prompt()...)
 		case b == 0x7f || b == '\b':
 			if len(ch.line) > 0 {
 				ch.line = ch.line[:len(ch.line)-1]
@@ -250,4 +255,26 @@ func (c *conn) closeChannel(ch *channel) error {
 	return c.write(struct {
 		Peer uint32 `sshtype:"97"`
 	}{ch.peer})
+}
+
+// ptyEcho reports whether a pty-req (RFC 4254 §6.2) leaves echo on: its
+// encoded terminal modes (§8) don't set ECHO (opcode 53) to 0.
+func ptyEcho(payload []byte) bool {
+	var req struct {
+		Term             string
+		Cols, Rows, W, H uint32
+		Modes            string
+	}
+	if gossh.Unmarshal(payload, &req) != nil {
+		return true
+	}
+	modes := []byte(req.Modes)
+	for len(modes) >= 5 && modes[0] != 0 && modes[0] < 160 {
+		op, value := modes[0], uint32(modes[1])<<24|uint32(modes[2])<<16|uint32(modes[3])<<8|uint32(modes[4])
+		if op == 53 {
+			return value != 0
+		}
+		modes = modes[5:]
+	}
+	return true
 }

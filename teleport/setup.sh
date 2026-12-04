@@ -20,6 +20,15 @@ sed "s|\${GITHUB_REPOSITORY}|$GITHUB_REPOSITORY|g" "/gha-demo-resources.yaml" > 
 tctl create -f "/tmp/gha-demo-resources.yaml"
 echo "GitHub Actions bot ready for $GITHUB_REPOSITORY"
 
+# Cisco ISE discovery: the integration (which creates its client CA) and the
+# discovery config, then the CA for the simulated ISE to trust. --force updates
+# an existing integration's spec and keeps its CA.
+tctl create --force -f /cisco-ise.yaml
+# Retried: the export reads the integration from Auth's cache, which lags.
+until tctl auth export --type=cisco-ise --integration=cisco-ise > /cisco-ise-ca/ca.pem.tmp; do echo "retrying..."; sleep 2; done
+mv /cisco-ise-ca/ca.pem.tmp /cisco-ise-ca/ca.pem
+echo "Cisco ISE integration ready; its CA written to /cisco-ise-ca/ca.pem"
+
 # Postgres TLS cert signed by Teleport's DB CA (Teleport authenticates with
 # client certs). Files must be readable by the postgres user (uid 999), and
 # the key private to it.

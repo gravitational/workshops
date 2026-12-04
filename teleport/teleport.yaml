@@ -8,6 +8,11 @@ teleport:
     output: stderr
     severity: INFO
 
+# Its unix socket goes in data_dir, and Docker Desktop's bind mounts don't
+# support sockets.
+debug_service:
+  enabled: false
+
 auth_service:
   enabled: true
   cluster_name: teleport.localhost
@@ -46,3 +51,18 @@ kubernetes_service:
   kubeconfig_file: /etc/teleport/kube/kubeconfig.yaml
   labels:
     env: docker
+
+# Cisco ISE discovery: the discovery_config `cisco-ise` (teleport/cisco-ise.yaml,
+# created by teleport-setup) is in this group. Its devices are enrolled as SSH
+# nodes once provisioned for X.509 SSH, or as TCP apps when provisioning fails.
+discovery_service:
+  enabled: true
+  discovery_group: docker
+  poll_interval: 1m
+
+# Serves the TCP apps that Cisco ISE discovery creates.
+app_service:
+  enabled: true
+  resources:
+    - labels:
+        teleport.dev/origin: discovery-cisco-ise
