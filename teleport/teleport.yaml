@@ -8,6 +8,11 @@ teleport:
     output: stderr
     severity: INFO
 
+# Its unix socket goes in data_dir, and Docker Desktop's bind mounts don't
+# support sockets.
+debug_service:
+  enabled: false
+
 auth_service:
   enabled: true
   cluster_name: teleport.localhost
@@ -51,12 +56,22 @@ kubernetes_service:
   labels:
     env: docker
 
-# EC2 auto-discovery. Runs the discovery_configs in this group, which
-# terraform/aws-discovery creates. Its AWS API calls go to the simulated AWS
-# account (AWS_ENDPOINT_URL in docker-compose.yml).
+# Auto-discovery. Runs the discovery_configs in this group: the EC2 and EKS
+# ones terraform/aws-discovery creates, whose AWS API calls go to the simulated
+# AWS account (AWS_ENDPOINT_URL in docker-compose.yml), and `cisco-ise`
+# (teleport/cisco-ise.yaml, created by teleport-setup), whose devices are
+# enrolled as SSH nodes once provisioned for X.509 SSH, or as TCP apps when
+# provisioning fails.
 discovery_service:
   enabled: true
   # The group Teleport's web UI uses in its Terraform flow (and on Teleport
   # Cloud); teleport_discovery_group_name in terraform/aws-discovery.
   discovery_group: cloud-discovery-group
   poll_interval: 1m   # default 5m; shorter so new instances show up quickly
+
+# Serves the TCP apps that Cisco ISE discovery creates.
+app_service:
+  enabled: true
+  resources:
+    - labels:
+        teleport.dev/origin: discovery-cisco-ise

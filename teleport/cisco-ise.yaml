@@ -1,0 +1,27 @@
+# Created by teleport-setup. The Cisco ISE integration authenticates to the
+# simulated ISE with client certificates from its own CA (exported to
+# ./data/cisco-ise-ca for the simulator to trust) whose common name is
+# api_username. Teleport trusts the ISE server certificate through
+# SSL_CERT_DIR (the simulator CA), so ca_cert is unset.
+kind: integration
+sub_kind: cisco-ise
+version: v1
+metadata:
+  name: cisco-ise
+spec:
+  cisco_ise:
+    api_endpoint: ise.localhost:13443
+    api_username: teleport
+---
+# Enrolls the ISE network devices in the Switches device type. The discovery
+# group matches discovery_service.discovery_group in teleport.yaml.
+kind: discovery_config
+version: v1
+metadata:
+  name: cisco-ise
+spec:
+  discovery_group: cloud-discovery-group
+  cisco_ise:
+    - integration: cisco-ise
+      labels:
+        device-type: "Device Type#All Device Types#Switches"

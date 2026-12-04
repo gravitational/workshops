@@ -28,11 +28,14 @@ var microsoftNames = []string{"login.microsoftonline.com", "graph.microsoft.com"
 // sts:GetCallerIdentity request to the host the joining node signed it for.
 var awsNames = []string{"sts.amazonaws.com", "sts.us-east-1.amazonaws.com", "sts.us-west-2.amazonaws.com"}
 
-// internalOnlyNames always get the internal CA's certificate.
-var internalOnlyNames = append(slices.Clone(microsoftNames), awsNames...)
+// internalOnlyNames are always served with the internal simulator CA: the
+// Microsoft and AWS STS names, and ISE, whose server certificate (like a real
+// ISE's) is from a private CA that Teleport trusts (SSL_CERT_DIR, or the
+// integration's ca_cert).
+var internalOnlyNames = append(append([]string{"ise.localhost"}, microsoftNames...), awsNames...)
 
 // internalNames are the names on the internal-CA server certificate. Besides
-// the Microsoft names it covers everything else too, as a fallback when no
+// the internal-only names it covers everything else too, as a fallback when no
 // trusted (mkcert) certificate is configured.
 var internalNames = append([]string{
 	"localhost", "duo.localhost", "okta.localhost", "entra.localhost", "github.localhost", "aws.localhost", "simulator",

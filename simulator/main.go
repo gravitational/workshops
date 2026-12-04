@@ -16,9 +16,16 @@
 //   - "AWS": a simulated AWS account on its own port: the IAM, STS, EC2, SSM
 //     and Account API calls that Teleport's EC2 auto-discovery and the
 //     Terraform discovery/aws module make, over a few fake EC2 instances.
-//   - "Switch": a network switch's SSH server with an RFC 6187 X.509 host
-//     certificate (issued by the simulator CA). Users authenticate with
-//     rsa-sha2-256 keys, x509v3-rsa2048-sha256 certificates or a password.
+//   - "Switch": a Cisco IOS XE-style network switch's SSH server with an
+//     RFC 6187 X.509 host certificate (issued by the simulator CA until a
+//     server trustpoint is configured). Users authenticate with RSA keys,
+//     x509v3-rsa2048-sha256 certificates, or a password checked by ISE
+//     (TACACS+) or SWITCH_PASSWORD. Its CLI supports the trustpoint and SSH
+//     certificate profile commands Teleport uses to provision it.
+//   - "ISE": a fake Cisco Identity Services Engine on its own port: the ERS
+//     and Device Admin policy APIs Teleport's Cisco ISE discovery calls,
+//     with client-certificate authentication, listing the switch as a
+//     network device and authenticating its TACACS+ logins.
 //
 // It runs with no CLI flags. Everything is optional and configured via env:
 //
@@ -48,10 +55,16 @@
 //	AWS_EKS_WEBHOOK_URL        this simulator as k3s reaches it (default "https://simulator:12443")
 //	AWS_EKS_PROXY_HOST         Teleport proxy hostname for teleport-kube-agent pods (default "teleport.localhost")
 //	AWS_EKS_PROXY_CONTAINER    name to resolve for that host's IP (default "teleport")
-//	SWITCH_LISTEN_ADDR         switch SSH listen address (default ":2222")
+//	SWITCH_LISTEN_ADDR         switch SSH listen address (default ":2222"; Teleport dials devices on port 22)
 //	SWITCH_HOSTNAME            switch host certificate DNS name (default "switch.localhost")
-//	SWITCH_CLIENT_CA           PEM CAs for X.509 user certificates (unset: any certificate)
-//	SWITCH_PASSWORD            password for any switch user (unset: password auth disabled)
+//	SWITCH_CLIENT_CA           PEM CAs for X.509 user certificates, besides user trustpoints (unset with none: any certificate)
+//	SWITCH_PASSWORD            local password for any switch user (unset: only ISE users log in with passwords)
+//	ISE_LISTEN_ADDR            ISE HTTPS (ERS and OpenAPI) listen address (default ":13443")
+//	ISE_CLIENT_CA              PEM CAs trusted for API client certificates, re-read per request (unset: any certificate)
+//	ISE_ADMIN_USERS            comma-separated ERS admins: client certificate Common Names (unset: any name)
+//	ISE_DEVICE_NAME            the switch's ISE network device name and hostname (default "Simulator")
+//	ISE_DEVICE_ADDRESS         the switch's IPv4 address or hostname in ISE (default: this host's first non-loopback IPv4)
+//	ISE_DEVICE_GROUPS          comma-separated network device groups (default "Location#All Locations#HQ,Device Type#All Device Types#Switches")
 //	SCIM_URL                   Duo SCIM base URL to push to (Duo SCIM disabled if empty)
 //	SCIM_TOKEN                 bearer token for SCIM_URL
 //	SCIM_TOKEN_FILE            file holding the bearer token; re-read each sync
@@ -61,15 +74,9 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/asn1"
-	"fmt"
 	"log"
-	"math/big"
-	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -81,7 +88,7 @@ import (
 
 	"simulator/aws"
 	"simulator/github/ghes"
-	"simulator/ssh"
+	"simulator/ise"
 )
 
 // User is a directory user known to the simulator.
@@ -175,10 +182,18 @@ type Config struct {
 	AWSListenAddr     string
 	AWSIMDSListenAddr string
 	AWS               aws.Config
-	SwitchListenAddr  string
-	SwitchHostname    string
-	SwitchClientCA    string
-	SwitchPassword    string
+
+	SwitchListenAddr string
+	SwitchHostname   string
+	SwitchClientCA   string
+	SwitchPassword   string
+
+	ISEListenAddr    string
+	ISEClientCA      string
+	ISEAdminUsers    []string
+	ISEDeviceName    string
+	ISEDeviceAddress string
+	ISEDeviceGroups  []string
 }
 
 func env(key, def string) string {
@@ -238,6 +253,12 @@ func loadConfig() Config {
 	cfg.SwitchHostname = env("SWITCH_HOSTNAME", "switch.localhost")
 	cfg.SwitchClientCA = env("SWITCH_CLIENT_CA", "")
 	cfg.SwitchPassword = os.Getenv("SWITCH_PASSWORD") // not trimmed: spaces are part of the password
+	cfg.ISEListenAddr = env("ISE_LISTEN_ADDR", ":13443")
+	cfg.ISEClientCA = env("ISE_CLIENT_CA", "")
+	cfg.ISEAdminUsers = splitList(env("ISE_ADMIN_USERS", ""))
+	cfg.ISEDeviceName = env("ISE_DEVICE_NAME", "Simulator")
+	cfg.ISEDeviceAddress = env("ISE_DEVICE_ADDRESS", "")
+	cfg.ISEDeviceGroups = splitList(env("ISE_DEVICE_GROUPS", "Location#All Locations#HQ,Device Type#All Device Types#Switches"))
 	return cfg
 }
 
@@ -316,8 +337,10 @@ func main() {
 		log.Fatalf("aws: %v", err)
 	}
 
-	// Simulated network switch (SSH with X.509 certificates).
-	sw, err := newSwitch(cfg)
+	// Simulated Cisco ISE, and the network switch it lists and
+	// authenticates logins to (SSH with X.509 certificates).
+	iseServer := newISE(cfg)
+	sw, err := newSwitch(cfg, iseServer)
 	if err != nil {
 		log.Fatalf("switch: %v", err)
 	}
@@ -332,7 +355,8 @@ func main() {
 		{Addr: cfg.GitHubListenAddr, Handler: logRequests("github", github.Handler()), TLSConfig: tlsConfig},
 		// The AWS simulator logs its own calls by service and action.
 		{Addr: cfg.AWSListenAddr, Handler: awsAccount.Handler(), TLSConfig: tlsConfig},
-		{Addr: cfg.AWSIMDSListenAddr, Handler: awsAccount.IMDSHandler()}, // forwarded from the instances' 169.254.169.254
+		{Addr: cfg.AWSIMDSListenAddr, Handler: awsAccount.IMDSHandler()},                             // forwarded from the instances' 169.254.169.254
+		{Addr: cfg.ISEListenAddr, Handler: iseServer.Handler(), TLSConfig: ise.TLSConfig(tlsConfig)}, // logs its own requests
 	}
 	errc := make(chan error, len(servers)+1)
 	go func() { errc <- sw.ListenAndServe(cfg.SwitchListenAddr) }()
@@ -351,7 +375,8 @@ func main() {
 	log.Printf("entra: listening on %s (https); console %s", cfg.EntraListenAddr, cfg.EntraURL)
 	log.Printf("github: listening on %s (https); console %s; repo %s", cfg.GitHubListenAddr, cfg.GitHub.URL, cfg.GitHub.Repository)
 	log.Printf("aws: listening on %s (https); endpoint and console %s; account %s", cfg.AWSListenAddr, cfg.AWS.URL, cfg.AWS.AccountID)
-	log.Printf("switch: listening on %s (ssh); host certificate for %s; X.509 user CAs %q; password auth %t", cfg.SwitchListenAddr, cfg.SwitchHostname, cfg.SwitchClientCA, cfg.SwitchPassword != "")
+	log.Printf("switch: listening on %s (ssh); host certificate for %s; X.509 user CAs %q; local password %t", cfg.SwitchListenAddr, cfg.SwitchHostname, cfg.SwitchClientCA, cfg.SwitchPassword != "")
+	log.Printf("ise: listening on %s (https); client CAs %q; ERS admins %q; network device %s at %s", cfg.ISEListenAddr, cfg.ISEClientCA, strings.Join(cfg.ISEAdminUsers, ","), cfg.ISEDeviceName, deviceAddress(cfg.ISEDeviceAddress)())
 	printOktaWizardValues(org)
 	printEntraWizardValues(entra)
 
@@ -435,77 +460,5 @@ func printEntraWizardValues(d *entraDir) {
 		"  (skip the Azure Cloud Shell script; Teleport derives the metadata URL from these IDs)",
 	} {
 		log.Printf("entra: %s", l)
-	}
-}
-
-// newSwitch returns the simulated network switch: an SSH server whose X.509
-// host certificate is issued fresh from the simulator CA on each start.
-func newSwitch(cfg Config) (*ssh.Server, error) {
-	caKey, caCert, err := loadOrCreateKeyPair(cfg.DataDir, "ca", caCertTemplate())
-	if err != nil {
-		return nil, err
-	}
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		return nil, err
-	}
-	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
-		SerialNumber:       big.NewInt(time.Now().UnixNano()),
-		Subject:            pkix.Name{CommonName: cfg.SwitchHostname, Organization: []string{"Simulator"}},
-		DNSNames:           []string{cfg.SwitchHostname},
-		IPAddresses:        []net.IP{net.IPv4(127, 0, 0, 1)},
-		NotBefore:          time.Now().Add(-time.Hour),
-		NotAfter:           time.Now().AddDate(1, 0, 0),
-		KeyUsage:           x509.KeyUsageDigitalSignature,
-		UnknownExtKeyUsage: []asn1.ObjectIdentifier{{1, 3, 6, 1, 5, 5, 7, 3, 22}}, // id-kp-secureShellServer
-	}, caCert, &key.PublicKey, caKey)
-	if err != nil {
-		return nil, err
-	}
-	cert, err := x509.ParseCertificate(der)
-	if err != nil {
-		return nil, err
-	}
-	srv := &ssh.Server{
-		HostKey:          key,
-		HostCertificates: []*x509.Certificate{cert, caCert},
-		Shell:            switchShell,
-	}
-	if cfg.SwitchPassword != "" {
-		srv.Password = func(_, password string) bool { return password == cfg.SwitchPassword }
-	}
-	if cfg.SwitchClientCA != "" {
-		pemBytes, err := os.ReadFile(cfg.SwitchClientCA)
-		if err != nil {
-			return nil, err
-		}
-		srv.ClientCAs = x509.NewCertPool()
-		if !srv.ClientCAs.AppendCertsFromPEM(pemBytes) {
-			return nil, fmt.Errorf("%s contains no certificates", cfg.SwitchClientCA)
-		}
-	}
-	return srv, nil
-}
-
-// switchShell is the switch's command line, SimOS. Like a real switch's
-// privileged EXEC mode it has a "Name#" prompt and marks unknown input with
-// a caret; the only command it knows is exit.
-func switchShell(user, identity string) ssh.Shell {
-	const prompt = "Simulator#"
-	return ssh.Shell{
-		Banner: fmt.Sprintf("\nSimulator Operating System (SimOS) Software, Version 1.0(SIM)\n"+
-			"Logged in as %s with %s.\n\n", user, identity),
-		Prompt: prompt,
-		Run: func(line string) (string, bool) {
-			cmd := strings.TrimSpace(line)
-			switch {
-			case cmd == "":
-				return "", false
-			case strings.EqualFold(cmd, "exit"):
-				return "", true
-			}
-			caret := len(prompt) + strings.Index(line, cmd)
-			return strings.Repeat(" ", caret) + "^\n% Invalid input detected at '^' marker.\n\n", false
-		},
 	}
 }

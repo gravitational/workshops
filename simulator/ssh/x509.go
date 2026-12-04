@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 
 	gossh "golang.org/x/crypto/ssh"
 )
@@ -20,29 +21,39 @@ const (
 )
 
 var (
-	hostKeyAlgos  = []string{algoX509RSASHA256, algoX509RSA}
-	userAuthAlgos = []string{gossh.KeyAlgoRSASHA256, algoX509RSASHA256}
+	x509HostKeyAlgos  = []string{algoX509RSASHA256, algoX509RSA}
+	plainHostKeyAlgos = []string{gossh.KeyAlgoRSASHA512, gossh.KeyAlgoRSASHA256, gossh.KeyAlgoRSA}
+	userAuthAlgos     = []string{algoX509RSASHA256, gossh.KeyAlgoRSASHA512, gossh.KeyAlgoRSASHA256, gossh.KeyAlgoRSA}
 )
 
-// hostKey returns the RFC 6187 §2.1 host key: algorithm, certificates, no OCSP.
-func (s *Server) hostKey(algo string) []byte {
+// hostKey returns the host key blob for algo: for X.509, the RFC 6187 §2.1
+// key (algorithm, certificates, no OCSP).
+func (c *conn) hostKey(algo string) []byte {
+	if !slices.Contains(x509HostKeyAlgos, algo) {
+		return c.srv.hostSigner.PublicKey().Marshal()
+	}
+	certs := c.settings.HostCertificates
 	b := gossh.Marshal(struct {
 		Algo string
 		N    uint32
-	}{algo, uint32(len(s.HostCertificates))})
-	for _, cert := range s.HostCertificates {
+	}{algo, uint32(len(certs))})
+	for _, cert := range certs {
 		b = append(b, gossh.Marshal(struct{ DER []byte }{cert.Raw})...)
 	}
 	return binary.BigEndian.AppendUint32(b, 0)
 }
 
-// signHost signs the exchange hash in the format RFC 6187 §3 gives algo.
-func (s *Server) signHost(algo string, data []byte) ([]byte, error) {
-	sigAlgo, format := gossh.KeyAlgoRSASHA256, sigRSA2048SHA256
-	if algo == algoX509RSA {
-		sigAlgo, format = gossh.KeyAlgoRSA, gossh.KeyAlgoRSA
+// signHost signs the exchange hash with algo, in the format RFC 6187 §3
+// gives the X.509 algorithms.
+func (c *conn) signHost(algo string, data []byte) ([]byte, error) {
+	signer, sigAlgo, format := c.srv.hostSigner, algo, algo
+	switch algo {
+	case algoX509RSASHA256:
+		signer, sigAlgo, format = c.x509Signer, gossh.KeyAlgoRSASHA256, sigRSA2048SHA256
+	case algoX509RSA:
+		signer, sigAlgo, format = c.x509Signer, gossh.KeyAlgoRSA, gossh.KeyAlgoRSA
 	}
-	sig, err := s.signer.SignWithAlgorithm(rand.Reader, data, sigAlgo)
+	sig, err := signer.SignWithAlgorithm(rand.Reader, data, sigAlgo)
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +64,7 @@ func (s *Server) signHost(algo string, data []byte) ([]byte, error) {
 // userCertificate parses an x509v3-rsa2048-sha256 key and returns its leaf
 // certificate. With ClientCAs set, the chain must verify and the leaf's
 // Common Name must be user.
-func (s *Server) userCertificate(user string, blob []byte) (*x509.Certificate, error) {
+func (c *conn) userCertificate(user string, blob []byte) (*x509.Certificate, error) {
 	var k struct {
 		Algo string
 		N    uint32
@@ -86,9 +97,9 @@ func (s *Server) userCertificate(user string, blob []byte) (*x509.Certificate, e
 	if pub, ok := leaf.PublicKey.(*rsa.PublicKey); !ok || pub.N.BitLen() < 2048 {
 		return nil, fmt.Errorf("%s needs an RSA key of at least 2048 bits", algoX509RSASHA256)
 	}
-	if s.ClientCAs != nil {
+	if c.settings.ClientCAs != nil {
 		if _, err := leaf.Verify(x509.VerifyOptions{
-			Roots: s.ClientCAs, Intermediates: intermediates,
+			Roots: c.settings.ClientCAs, Intermediates: intermediates,
 			KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}, // Go doesn't know the SSH client EKU
 		}); err != nil {
 			return nil, err

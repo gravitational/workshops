@@ -10,13 +10,17 @@ name: teleport
 #                      AWS account (EC2 discovery) https://aws.localhost:12443
 #                        (IAM/STS/EC2/SSM endpoint for Teleport and Terraform,
 #                        and the SSM agent and IMDS of ec2-web-1)
-#   teleport         Auth + Proxy + Node + DB + Discovery, bootstrapped
-#                    https://teleport.localhost:3080
+#                      Cisco ISE                  https://ise.localhost:13443
+#                      an IOS XE switch it lists  SSH on port 22
+#   teleport         Auth + Proxy + Node + DB + App + Discovery, bootstrapped
+#                    https://teleport.localhost:3080. Built from source by
+#                    `make teleport-image` (TELEPORT_IMAGE picks another)
 #   teleport-setup   one-shot: creates Access Lists, the GitHub Actions and
 #                    Terraform bots with their roles and join tokens, installs
 #                    the SCIM plugin, shares the SCIM token with the simulator,
-#                    issues Postgres's TLS cert, and writes an identity for
-#                    Terraform (terraform/aws-discovery)
+#                    issues Postgres's TLS cert, creates the Cisco ISE
+#                    integration and discovery config, and writes an identity
+#                    for Terraform (terraform/aws-discovery)
 #   postgres         reached only through Teleport (cert auth)
 #   k3s              Kubernetes cluster `k3s`, reached through Teleport's
 #                    kubernetes_service; applies k3s/manifests on start
@@ -60,6 +64,7 @@ services:
       - "127.0.0.1:11443:11443"
       # AWS endpoint and console (Terraform on the host; Teleport uses the network)
       - "127.0.0.1:12443:12443"
+      - "127.0.0.1:13443:13443"   # Cisco ISE status page (simulator CA, not mkcert)
     networks:
       default:
         aliases:
@@ -68,6 +73,7 @@ services:
           - entra.localhost
           - github.localhost                        # Teleport fetches the Actions OIDC keys here
           - aws.localhost                           # Teleport's AWS SDK calls (AWS_ENDPOINT_URL)
+          - ise.localhost                           # Teleport's Cisco ISE integration calls the API here
           # Teleport only calls Microsoft's real hostnames for Entra ID, so on
           # this network they resolve to the simulator (port 443).
           - login.microsoftonline.com
@@ -101,6 +107,13 @@ services:
       AWS_EKS_MANIFEST_DIR: /eks-manifests          # applied by eks-demo's k3s
       SCIM_URL: https://teleport.localhost:3080/v1/webapi/scim/scim
       SCIM_TOKEN_FILE: /scim/token                  # written by teleport-setup
+      # Cisco ISE and its switch. Discovery provisions devices on port 22 at
+      # the address ISE lists: this container's IP.
+      ISE_LISTEN_ADDR: ":13443"
+      ISE_CLIENT_CA: /cisco-ise-ca/ca.pem           # the integration's CA, exported by teleport-setup
+      ISE_ADMIN_USERS: teleport                     # the integration's api_username
+      SWITCH_LISTEN_ADDR: ":22"
+      SWITCH_PASSWORD: ${SWITCH_PASSWORD:-}         # optional local login, for looking around
     volumes:
       - ./simulator:/src:ro
       - ./github/repo:/github-repo:ro               # the simulated repo's contents
@@ -108,6 +121,7 @@ services:
       - ./data/simulator:/data                      # IdP keys, CA, Okta state
       - ./data/simulator-ca:/ca
       - ./data/scim-token:/scim:ro
+      - ./data/cisco-ise-ca:/cisco-ise-ca:ro
       - ./certs:/certs:ro
       - ./certs/ca:/mkcert-ca:ro
       - /var/run/docker.sock:/var/run/docker.sock   # AWS_DOCKER_SOCKET
@@ -118,7 +132,7 @@ services:
       start_period: 120s
 
   teleport:
-    image: ${TELEPORT_IMAGE:-public.ecr.aws/gravitational/teleport-ent-distroless-debug:19.0.1}
+    image: ${TELEPORT_IMAGE:-teleport-ent:cisco-discovery}
     container_name: teleport
     hostname: teleport
     restart: unless-stopped
@@ -161,7 +175,7 @@ services:
       start_period: 120s
 
   teleport-setup:
-    image: ${TELEPORT_IMAGE:-public.ecr.aws/gravitational/teleport-ent-distroless-debug:19.0.1}
+    image: ${TELEPORT_IMAGE:-teleport-ent:cisco-discovery}
     container_name: teleport-setup
     depends_on:
       teleport:
@@ -177,6 +191,8 @@ services:
       - ./teleport/access-lists.yaml:/access-lists.yaml:ro
       - ./teleport/gha-demo-resources.yaml:/gha-demo-resources.yaml:ro
       - ./teleport/terraform-demo-resources.yaml:/terraform-demo-resources.yaml:ro
+      - ./teleport/cisco-ise.yaml:/cisco-ise.yaml:ro
+      - ./data/cisco-ise-ca:/cisco-ise-ca
       - ./data/teleport:/var/lib/teleport
       - ./data/scim-token:/scim
       - ./data/pg-certs:/pg-certs
