@@ -49,7 +49,7 @@ GitHub Enterprise Server, and an AWS account.
 | Okta     | https://okta.localhost:9443     | https://okta.localhost:9443/sso/saml/metadata  |
 | Entra ID | https://entra.localhost:10443   | https://entra.localhost:10443/sso/saml/metadata |
 | GitHub   | https://github.localhost:11443  | https://github.localhost:11443/_services/token/.well-known/openid-configuration |
-| AWS      | https://aws.localhost:12443     | (API endpoint for IAM, STS, EC2, SSM and Account; the URL is also its console) |
+| AWS      | https://aws.localhost:12443     | (API endpoint for IAM, STS, EC2, SSM, EKS and Account; the URL is also its console) |
 
 If you generated certificates before `aws.localhost` was added, rerun `make
 certs` so your browser and Terraform trust https://aws.localhost:12443.
@@ -266,7 +266,7 @@ The join token only allows the workflow named `Terraform`, on
 6. To manage more than roles, consider giving the bot the preset
    `terraform-provider` role.
 
-## EC2 auto-discovery (simulated AWS)
+## EC2 and EKS auto-discovery (simulated AWS)
 
 Teleport's Discovery Service (group `cloud-discovery-group`) discovers EC2 instances
 in a simulated AWS account. You set it up the way you would for a real
@@ -281,6 +281,9 @@ config and join token.
 - `ec2-web-1` is instance `web-1`: a plain Ubuntu container with systemd. The
   simulator is its SSM agent (it runs SSM commands with `docker exec`) and its
   instance metadata service.
+- `eks-demo` is EKS cluster `workshop-eks`: a k3s cluster that authenticates
+  EKS tokens with the simulator, so the access entries Teleport creates decide
+  who gets in.
 - `teleport-setup` writes `data/terraform/identity` for Terraform's Teleport
   provider.
 
@@ -298,3 +301,8 @@ agent has lost its connection, so the integration page (**Zero Trust Access
 [terraform/aws-discovery/README.md](terraform/aws-discovery/README.md) for
 what each instance shows, the full list of simulated APIs, and how the
 simulation differs from AWS.
+
+Teleport also discovers `workshop-eks`. It creates an access entry for the
+integration's role, installs teleport-kube-agent into the cluster with Helm,
+and the agent joins Teleport as Kubernetes cluster `workshop-eks`. Try it with
+`tsh kube login workshop-eks` and `kubectl get nodes`.

@@ -50,6 +50,15 @@ type Config struct {
 	// DockerSocket is the Docker Engine API socket, for the instances that
 	// are containers. Empty: those instances' SSM agents are offline.
 	DockerSocket string
+
+	// EKS clusters are k3s containers (see eks.go).
+	CAFile         string // the simulator CA certificate, for the k3s webhooks' caBundle
+	EKSManifestDir string // where to write the manifest k3s applies on start (empty: none)
+	EKSWebhookURL  string // this server as the k3s API servers reach it, e.g. https://simulator:12443
+	// The Teleport proxy's hostname and the container to resolve for it, for
+	// the teleport-agent pods' hosts file.
+	EKSProxyHost      string
+	EKSProxyContainer string
 	// HTTPClient fetches OIDC discovery documents and JWKS from token issuers
 	// (the Teleport proxy). Defaults to http.DefaultClient.
 	HTTPClient *http.Client
@@ -62,6 +71,7 @@ type Server struct {
 	ec2    []instance
 	ssm    *ssmStore
 	docker *dockerClient
+	eks    *eksStore
 	oidc   *jwksCache
 	calls  callLog
 	now    func() time.Time
@@ -80,15 +90,20 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Server{
+	srv := &Server{
 		cfg:    cfg,
 		iam:    iam,
 		ec2:    fakeInstances(cfg.AccountID),
 		ssm:    newSSMStore(),
 		docker: newDockerClient(cfg.DockerSocket),
+		eks:    newEKSStore(),
 		oidc:   newJWKSCache(cfg.HTTPClient),
 		now:    time.Now,
-	}, nil
+	}
+	if err := srv.writeEKSManifest(); err != nil {
+		return nil, fmt.Errorf("eks manifest: %w", err)
+	}
+	return srv, nil
 }
 
 // Handler serves the AWS APIs, plus a read-only console at GET /.
@@ -96,6 +111,10 @@ func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/healthz" {
 			w.Write([]byte("ok"))
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/_eks/") {
+			s.serveEKSWebhook(w, r)
 			return
 		}
 		if r.Method == http.MethodGet && r.Header.Get("Authorization") == "" {
@@ -132,6 +151,9 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	case req.service == "account":
 		// REST-JSON: POST /listRegions
 		req.action = restJSONAction(r.URL.Path)
+	case req.service == "eks":
+		// REST-JSON: GET /clusters/{name}, ...
+		req.action, _ = eksRoute(r.Method, r.URL.EscapedPath())
 	default:
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		if err := r.ParseForm(); err != nil {
@@ -173,6 +195,8 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		handler = s.ssmHandler(req.action)
 	case "account":
 		handler = s.accountHandler(req.action)
+	case "eks":
+		handler = s.eksHandler(req.action)
 	}
 	if handler == nil {
 		// Logged loudly: a missing action is the first thing to look for when
@@ -223,7 +247,7 @@ func (s *Server) writeError(w http.ResponseWriter, req *request, err error) {
 		e = apiError{http.StatusInternalServerError, "InternalFailure", err.Error()}
 	}
 	switch req.service {
-	case "ssm", "account":
+	case "ssm", "account", "eks":
 		w.Header().Set("Content-Type", "application/x-amz-json-1.1")
 		w.Header().Set("X-Amzn-ErrorType", e.code)
 		w.WriteHeader(e.status)

@@ -17,10 +17,10 @@ stop:
 	docker compose stop
 
 .PHONY: clean
-# Stop everything and delete all state: ./data and the k3s cluster's volume.
+# Stop everything and delete all state: ./data and the k3s clusters' volumes.
 clean:
 	docker compose down
-	docker volume rm -f teleport_k3s-data
+	docker volume rm -f teleport_k3s-data teleport_eks-data
 	rm -fr ./data
 
 .PHONY: certs

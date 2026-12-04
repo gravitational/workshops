@@ -25,6 +25,8 @@ name: teleport
 #   ci-runner        the simulated GitHub Actions runner: runs dispatched
 #                    workflows (tbot + kubectl, Terraform) against Teleport
 #                    and k3s
+#   eks-demo         a simulated EKS cluster (k3s): EKS discovery installs
+#                    teleport-kube-agent into it, which joins Teleport
 #   ec2-web-1        a simulated EC2 instance (Ubuntu + systemd, no Teleport):
 #                    EC2 discovery installs Teleport on it through "SSM", and
 #                    it joins with the IAM join method
@@ -96,6 +98,7 @@ services:
       # The simulator is ec2-web-1's SSM agent: it runs SSM commands there with
       # docker exec. (Access to the Docker socket is access to the host's Docker.)
       AWS_DOCKER_SOCKET: /var/run/docker.sock
+      AWS_EKS_MANIFEST_DIR: /eks-manifests          # applied by eks-demo's k3s
       SCIM_URL: https://teleport.localhost:3080/v1/webapi/scim/scim
       SCIM_TOKEN_FILE: /scim/token                  # written by teleport-setup
     volumes:
@@ -108,6 +111,7 @@ services:
       - ./certs:/certs:ro
       - ./certs/ca:/mkcert-ca:ro
       - /var/run/docker.sock:/var/run/docker.sock   # AWS_DOCKER_SOCKET
+      - ./data/eks-manifests:/eks-manifests
     healthcheck:                                    # first start compiles; give it time
       test: ["CMD", "curl", "-sf", "http://localhost:8080/healthz"]
       interval: 3s
@@ -294,6 +298,49 @@ services:
     volumes:
       - ./certs/ca/mkcert-ca.pem:/usr/local/share/ca-certificates/mkcert-ca.crt:ro
 
+  # A simulated EKS cluster ("workshop-eks" in the simulated AWS account): a
+  # k3s cluster whose API server is on 443 under an EKS-style name. It
+  # authenticates EKS tokens with the AWS simulator (eks/authn-webhook.yaml),
+  # so the access entries Teleport creates decide who gets in. EKS discovery
+  # with the AWS OIDC integration installs teleport-kube-agent into it with
+  # Helm, and the agent joins Teleport as Kubernetes cluster "workshop-eks".
+  eks-demo:
+    image: rancher/k3s:v1.33.13-k3s2
+    container_name: eks-demo
+    hostname: eks-demo
+    restart: unless-stopped
+    privileged: true
+    tmpfs: [/run, /var/run]
+    depends_on:
+      simulator:
+        condition: service_healthy   # writes the CA and manifest k3s reads
+    command:
+      - server
+      - --https-listen-port=443
+      - --tls-san=a1b2c3d4e5f60718293a4b5c6d7e8f90.gr7.us-east-1.eks.amazonaws.com
+      - --disable=traefik
+      - --disable=metrics-server
+      - --kube-apiserver-arg=authentication-token-webhook-config-file=/etc/eks/authn-webhook.yaml
+      - --kube-apiserver-arg=authentication-token-webhook-version=v1
+    networks:
+      default:
+        aliases:
+          # The endpoint DescribeCluster returns (Teleport runs Helm against it)
+          - a1b2c3d4e5f60718293a4b5c6d7e8f90.gr7.us-east-1.eks.amazonaws.com
+    volumes:
+      - eks-data:/var/lib/rancher/k3s   # a volume, as for k3s
+      - ./eks/authn-webhook.yaml:/etc/eks/authn-webhook.yaml:ro
+      - ./data/simulator-ca:/simulator-ca:ro
+      # Written by the simulator: access policy RBAC, and the workshop shim
+      # that lets teleport-kube-agent reach and trust the Teleport proxy
+      - ./data/eks-manifests:/var/lib/rancher/k3s/server/manifests/workshop:ro
+      - ./certs/ca:/mkcert-ca:ro         # mounted into teleport-agent pods
+    healthcheck:
+      test: ["CMD", "kubectl", "get", "--raw", "/readyz"]
+      interval: 3s
+      start_period: 120s
+      retries: 10
+
 # A fixed subnet, so Teleport's address (above) is known in advance. Other
 # containers get dynamic addresses from the upper half, which keeps them off
 # Teleport's.
@@ -307,3 +354,4 @@ networks:
 volumes:
   go-cache:
   k3s-data:                                       # cluster state (see `make clean`)
+  eks-data:                                       # eks-demo's cluster state

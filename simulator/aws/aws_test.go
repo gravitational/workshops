@@ -1,13 +1,16 @@
 package aws
 
 import (
+	"encoding/base64"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestWildcardMatch(t *testing.T) {
@@ -148,5 +151,66 @@ func TestGetCallerIdentityJSON(t *testing.T) {
 	want := `"Arn":"arn:aws:sts::123456789012:assumed-role/workshop-ec2-instance/i-0a1b2c3d4e5f60001"`
 	if body := w.Body.String(); w.Code != 200 || !strings.Contains(body, `{"GetCallerIdentityResponse":{"GetCallerIdentityResult":{`) || !strings.Contains(body, want) {
 		t.Fatalf("GetCallerIdentity JSON: %d %s", w.Code, body)
+	}
+}
+
+func TestEKSRoute(t *testing.T) {
+	arn := url.PathEscape("arn:aws:iam::123456789012:role/teleport-discovery")
+	for _, tc := range []struct {
+		method, path, action string
+		params               []string
+	}{
+		{"GET", "/clusters", "ListClusters", nil},
+		{"GET", "/clusters/workshop-eks", "DescribeCluster", []string{"workshop-eks"}},
+		{"POST", "/clusters/workshop-eks/access-entries", "CreateAccessEntry", []string{"workshop-eks"}},
+		{"DELETE", "/clusters/workshop-eks/access-entries/" + arn, "DeleteAccessEntry", []string{"workshop-eks", "arn:aws:iam::123456789012:role/teleport-discovery"}},
+		{"POST", "/clusters/workshop-eks/access-entries/" + arn + "/access-policies", "AssociateAccessPolicy", []string{"workshop-eks", "arn:aws:iam::123456789012:role/teleport-discovery"}},
+	} {
+		action, params := eksRoute(tc.method, tc.path)
+		if action != tc.action || !slices.Equal(params, tc.params) {
+			t.Errorf("eksRoute(%s %s) = %s %v, want %s %v", tc.method, tc.path, action, params, tc.action, tc.params)
+		}
+	}
+}
+
+// An EKS token for a role with an access entry and AmazonEKSClusterAdminPolicy
+// authenticates as the entry's user, in system:masters; another role doesn't.
+func TestEKSTokenReview(t *testing.T) {
+	s := newTestServer(t)
+	role := "arn:aws:iam::123456789012:role/teleport-discovery"
+	eksCall := func(method, path, body string) (int, string) {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20261124/us-east-1/eks/aws4_request, SignedHeaders=host, Signature=x")
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, r)
+		return w.Code, w.Body.String()
+	}
+	if code, body := eksCall("POST", "/clusters/workshop-eks/access-entries", `{"principalArn":"`+role+`"}`); code != 200 {
+		t.Fatalf("CreateAccessEntry: %d %s", code, body)
+	}
+	if code, body := eksCall("POST", "/clusters/workshop-eks/access-entries/"+url.PathEscape(role)+"/access-policies",
+		`{"policyArn":"arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy","accessScope":{"type":"cluster"}}`); code != 200 {
+		t.Fatalf("AssociateAccessPolicy: %d %s", code, body)
+	}
+
+	review := func(roleARN string) string {
+		presigned := "https://sts.us-east-1.amazonaws.com/?Action=GetCallerIdentity&Version=2011-06-15" +
+			"&X-Amz-Date=" + s.now().UTC().Format("20060102T150405Z") + "&X-Amz-Expires=60" +
+			"&X-Amz-SignedHeaders=host%3Bx-k8s-aws-id" +
+			"&X-Amz-Security-Token=" + url.QueryEscape(encodeSession(session{Role: roleARN, Name: "teleport", Expires: s.now().Add(time.Hour)}))
+		token := "k8s-aws-v1." + base64.RawURLEncoding.EncodeToString([]byte(presigned))
+		r := httptest.NewRequest("POST", "/_eks/clusters/workshop-eks/authenticate",
+			strings.NewReader(`{"apiVersion":"authentication.k8s.io/v1","kind":"TokenReview","spec":{"token":"`+token+`"}}`))
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, r)
+		return w.Body.String()
+	}
+	if body := review(role); !strings.Contains(body, `"authenticated":true`) ||
+		!strings.Contains(body, `"username":"arn:aws:sts::123456789012:assumed-role/teleport-discovery/teleport"`) ||
+		!strings.Contains(body, `"groups":["system:masters"]`) {
+		t.Errorf("TokenReview for the entry's role: %s", body)
+	}
+	if body := review("arn:aws:iam::123456789012:role/other"); !strings.Contains(body, `"authenticated":false`) {
+		t.Errorf("TokenReview for a role without an entry: %s", body)
 	}
 }

@@ -35,6 +35,10 @@ module "aws_discovery" {
   aws_matchers = [
     {
       types = ["ec2"]
-    }
+    },
+    # EKS clusters: Teleport installs teleport-kube-agent into each with Helm.
+    {
+      types = ["eks"]
+    },
   ]
 }

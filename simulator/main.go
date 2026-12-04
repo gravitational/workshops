@@ -40,6 +40,11 @@
 //	AWS_ACCOUNT_ID             simulated account ID          (default "123456789012")
 //	AWS_IMDS_LISTEN_ADDR       EC2 instance metadata (HTTP) listen address (default ":1338")
 //	AWS_DOCKER_SOCKET          Docker API socket, to run SSM commands in the instance containers
+//	                           (and read the EKS clusters' CA from their k3s containers)
+//	AWS_EKS_MANIFEST_DIR       write the EKS clusters' k3s manifest (webhooks, RBAC) here
+//	AWS_EKS_WEBHOOK_URL        this simulator as k3s reaches it (default "https://simulator:12443")
+//	AWS_EKS_PROXY_HOST         Teleport proxy hostname for teleport-kube-agent pods (default "teleport.localhost")
+//	AWS_EKS_PROXY_CONTAINER    name to resolve for that host's IP (default "teleport")
 //	SCIM_URL                   Duo SCIM base URL to push to (Duo SCIM disabled if empty)
 //	SCIM_TOKEN                 bearer token for SCIM_URL
 //	SCIM_TOKEN_FILE            file holding the bearer token; re-read each sync
@@ -204,6 +209,12 @@ func loadConfig() Config {
 		AccountID:    env("AWS_ACCOUNT_ID", "123456789012"),
 		StateFile:    filepath.Join(cfg.DataDir, "aws-iam.json"),
 		DockerSocket: env("AWS_DOCKER_SOCKET", ""),
+
+		CAFile:            filepath.Join(env("SIMULATOR_CA_EXPORT_DIR", ""), "simulator-ca.crt"),
+		EKSManifestDir:    env("AWS_EKS_MANIFEST_DIR", ""),
+		EKSWebhookURL:     strings.TrimRight(env("AWS_EKS_WEBHOOK_URL", "https://simulator:12443"), "/"),
+		EKSProxyHost:      env("AWS_EKS_PROXY_HOST", "teleport.localhost"),
+		EKSProxyContainer: env("AWS_EKS_PROXY_CONTAINER", "teleport"),
 	}
 	return cfg
 }
