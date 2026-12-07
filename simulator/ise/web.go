@@ -32,10 +32,32 @@ th, td { text-align:left; padding:6px 12px; border-bottom:1px solid var(--line);
 th { color:var(--muted); font-weight:600; }
 code { font-size:12px; }
 .muted { color:var(--muted); padding:8px 12px; }
+.flash { padding:8px 12px; border-bottom:1px solid var(--line); }
+.ok { color:#1a7f37; } .err { color:#cf222e; }
+form.import { padding:8px 12px; display:grid; gap:8px; }
+textarea { width:100%; box-sizing:border-box; font:12px ui-monospace, monospace; background:var(--bg); color:var(--fg); border:1px solid var(--line); border-radius:4px; padding:6px; }
+button { font:inherit; padding:4px 10px; cursor:pointer; }
+form.inline { display:inline; }
 </style></head><body>
 <header><strong>Identity Services Engine</strong> &middot; simulator</header>
 <main>
 <p class="muted">ERS and Device Admin APIs at <code>https://{{.Host}}</code>. API calls need a client certificate whose Common Name is an ERS admin{{if .Admins}} ({{.Admins}}){{end}}.</p>
+<section id="trusted-certificates"><h2>Trusted Certificates</h2>
+{{if .Msg}}<p class="flash ok">{{.Msg}}</p>{{end}}{{if .Error}}<p class="flash err">{{.Error}}</p>{{end}}
+{{if .CAFile}}
+<p class="muted">CAs trusted for client authentication: API calls must present a client certificate they issued. Import Teleport's integration CA here (<code>tctl auth export --type=cisco-ise --integration=NAME</code>, or the certificate the Teleport web UI shows).</p>
+{{if .TrustedErr}}<p class="flash err">Couldn't read {{.CAFile}}: {{.TrustedErr}}</p>{{end}}
+{{if .Trusted}}<table><tr><th>Subject</th><th>Issuer</th><th>Expires</th><th>SHA-256 fingerprint</th><th></th></tr>
+{{range .Trusted}}<tr><td>{{.Subject}}{{if not .CA}}<br><span class="err">not a CA certificate</span>{{end}}</td><td>{{.Issuer}}</td><td>{{.NotAfter.Format "2006-01-02 15:04 MST"}}</td><td><code>{{.Fingerprint}}</code></td>
+<td><form class="inline" method="post" action="/admin/trusted-certificates/{{.Fingerprint}}/delete"><button type="submit">Delete</button></form></td></tr>{{end}}
+</table>{{else}}<p class="muted">None yet, so ISE rejects every API call.</p>{{end}}
+<form class="import" method="post" action="/admin/trusted-certificates" enctype="multipart/form-data">
+<label>Certificate file (PEM or DER) <input type="file" name="file" accept=".pem,.crt,.cer,.der"></label>
+<label>or paste PEM<textarea name="pem" rows="6" placeholder="-----BEGIN CERTIFICATE-----"></textarea></label>
+<div><button type="submit">Import</button></div>
+</form>
+{{else}}<p class="muted">Disabled: ISE_CLIENT_CA isn't set, so any client certificate is accepted.</p>{{end}}
+</section>
 <section><h2>Network Devices</h2><table>
 <tr><th>Name</th><th>IP</th><th>Profile</th><th>Groups</th></tr>
 {{range .Devices}}<tr><td>{{.Name}}</td><td>{{range .IPList}}{{.IPAddress}}/{{.Mask}} {{end}}</td><td>{{.ProfileName}}</td><td>{{range .Groups}}<code>{{.}}</code><br>{{end}}</td></tr>{{end}}
@@ -55,7 +77,8 @@ code { font-size:12px; }
 </table></section>
 </main></body></html>`))
 
-// home is a read-only page of ISE's state, for people following along.
+// home is a page of ISE's state, for people following along, where they can
+// also import trusted certificates.
 func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 	type policy struct {
 		PolicySet
@@ -73,7 +96,22 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 		PolicySets   []policy
 		Users        []user
 		Groups       []*IdentityGroup
-	}{Host: r.Host, Admins: strings.Join(s.cfg.AdminUsers, ", "), Groups: s.groups}
+
+		CAFile, Msg, Error, TrustedErr string
+		Trusted                        []trustedCert
+	}{
+		Host: r.Host, Admins: strings.Join(s.cfg.AdminUsers, ", "), Groups: s.groups,
+		CAFile: s.cfg.ClientCAFile, Msg: r.URL.Query().Get("msg"), Error: r.URL.Query().Get("error"),
+	}
+	if data.CAFile != "" {
+		certs, err := s.readTrustedCerts()
+		if err != nil {
+			data.TrustedErr = err.Error()
+		}
+		for _, c := range certs {
+			data.Trusted = append(data.Trusted, describe(c))
+		}
+	}
 	for _, d := range s.devices {
 		data.Devices = append(data.Devices, d.current())
 	}

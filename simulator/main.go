@@ -60,7 +60,8 @@
 //	SWITCH_CLIENT_CA           PEM CAs for X.509 user certificates, besides user trustpoints (unset with none: any certificate)
 //	SWITCH_PASSWORD            local password for any switch user (unset: only ISE users log in with passwords)
 //	ISE_LISTEN_ADDR            ISE HTTPS (ERS and OpenAPI) listen address (default ":13443")
-//	ISE_CLIENT_CA              PEM CAs trusted for API client certificates, re-read per request (unset: any certificate)
+//	ISE_CLIENT_CA              PEM file of the CAs trusted for API client certificates (ISE's Trusted Certificates, imported
+//	                           on its status page), re-read per request (unset: any certificate)
 //	ISE_ADMIN_USERS            comma-separated ERS admins: client certificate Common Names (unset: any name)
 //	ISE_DEVICE_NAME            the switch's ISE network device name and hostname (default "Simulator")
 //	ISE_DEVICE_ADDRESS         the switch's IPv4 address or hostname in ISE (default: this host's first non-loopback IPv4)

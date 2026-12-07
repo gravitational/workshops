@@ -30,10 +30,10 @@ stack.
 
 ### Teleport Image
 
-Teleport runs from `teleport-ent:cisco-discovery`, built from source with the
-`charles/cisco-discovery` branch of `gravitational/core` (for Cisco ISE
-discovery). Building it needs what any Teleport web UI build needs (pnpm and
-the Rust wasm toolchain) plus Docker:
+Teleport runs from the Teleport Enterprise release image by default. Cisco ISE
+discovery needs Teleport built from source with the `charles/cisco-discovery`
+branch of `gravitational/core`. Building it needs what any Teleport web UI
+build needs (pnpm and the Rust wasm toolchain) plus Docker:
 
 ```
 git -C ~/src/core fetch origin charles/cisco-discovery
@@ -41,8 +41,8 @@ git -C ~/src/core worktree add ../core-cisco-discovery origin/charles/cisco-disc
 make teleport-image TELEPORT_SRC=~/src/core-cisco-discovery
 ```
 
-To run a release instead, set `TELEPORT_IMAGE`, for example
-`make up TELEPORT_IMAGE=public.ecr.aws/gravitational/teleport-ent-distroless-debug:19.0.1`.
+Then run it by setting `TELEPORT_IMAGE`:
+`make up TELEPORT_IMAGE=teleport-ent:cisco-discovery`.
 
 ## Run
 
@@ -66,27 +66,45 @@ GitHub Enterprise Server, and an AWS account.
 | Entra ID | https://entra.localhost:10443   | https://entra.localhost:10443/sso/saml/metadata |
 | GitHub   | https://github.localhost:11443  | https://github.localhost:11443/_services/token/.well-known/openid-configuration |
 | AWS      | https://aws.localhost:12443     | (API endpoint for IAM, STS, EC2, SSM, EKS and Account; the URL is also its console) |
-| Cisco ISE | https://ise.localhost:13443    | (status page; signed by the simulator CA, so the browser warns) |
+| Cisco ISE | https://ise.localhost:13443    | (status page; the ERS and Device Admin APIs need a client certificate) |
 
-If you generated certificates before `aws.localhost` was added, rerun `make
-certs` so your browser and Terraform trust https://aws.localhost:12443.
+If you generated certificates before `aws.localhost` or `ise.localhost` was
+added, rerun `make certs` so your browser and Terraform trust
+https://aws.localhost:12443 and https://ise.localhost:13443.
 
 ## Cisco ISE Discovery
 
 The simulator also runs a Cisco ISE (ERS and Device Admin APIs) and the IOS XE
 switch it lists as network device `Simulator`, with SSH on port 22 of the
-simulator container. `teleport-setup` creates the `cisco-ise` integration and
-discovery config from `teleport/cisco-ise.yaml` and exports the integration's
-CA to `./data/cisco-ise-ca`, which the simulated ISE trusts for API client
-certificates. The Discovery Service (group `cloud-discovery-group`, shared
-with EC2 and EKS discovery, polling every minute) then reads the inventory,
-sets up ISE's provisioning access, logs in to the switch with a temporary ISE
-user and enrolls it.
+simulator container. Nothing is set up in Teleport: create the integration
+yourself, in the web UI (**Enroll New Integration** → **Cisco ISE**) or with
+Terraform, using:
 
-Watch it with `docker compose logs -f simulator` (ISE API calls and TACACS+
-decisions) and see the result with
-`docker compose exec teleport tctl get discovery_config/cisco-ise`. Set
-`SWITCH_PASSWORD` to also allow a local login to the switch (any user name).
+| Setting | Value |
+|---|---|
+| Cisco ISE API endpoint | `ise.localhost:13443` |
+| Cisco ISE admin username | `teleport-discovery` (the simulated ISE's only ERS admin) |
+| Discovery group | `cloud-discovery-group` (shared with EC2 and EKS discovery) |
+| Private CA | not needed: Teleport trusts the mkcert certificate ISE serves |
+
+The simulated ISE's APIs, its device admin policies and its admin user are
+already set up. What's left is ISE trusting the integration's CA: under
+**Trusted Certificates** on https://ise.localhost:13443, upload or paste the CA
+certificate that the Teleport web UI shows, or that you export with:
+
+```
+docker compose exec teleport tctl auth export --type=cisco-ise --integration=<name>
+```
+
+The simulated ISE keeps its trusted certificates in
+`data/cisco-ise-ca/ca.pem` and reads it on every request, so you can also
+write the export there.
+
+The Discovery Service (polling every minute) then reads the inventory, sets up
+ISE's provisioning access, logs in to the switch with a temporary ISE user and
+enrolls it. Watch it with `docker compose logs -f simulator` (ISE API calls
+and TACACS+ decisions). Set `SWITCH_PASSWORD` to also allow a local login to
+the switch (any user name).
 
 ## GitHub Actions → Kubernetes (simulated GHES)
 

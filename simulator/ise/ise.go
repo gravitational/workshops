@@ -7,7 +7,9 @@
 //     sets and their authentication and authorization rules;
 //   - TACACS+ device administration: a simulated switch calls
 //     [Server.DeviceAdminLogin] for each password login, and ISE evaluates
-//     its policy sets as the real one would.
+//     its policy sets as the real one would;
+//   - Trusted Certificates: the status page imports the CAs trusted for API
+//     client certificates, such as Teleport's integration CA.
 //
 // Like ISE with certificate-based API authentication, every API request must
 // present a client certificate. Its Common Name is the ISE admin user, which
@@ -63,6 +65,9 @@ type Device struct {
 // Server is a simulated ISE.
 type Server struct {
 	cfg Config
+
+	// certMu serializes changes to the trusted certificates file.
+	certMu sync.Mutex
 
 	mu            sync.Mutex
 	devices       []*networkDevice
@@ -125,10 +130,13 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	s.ersRoutes(mux)
 	s.policyRoutes(mux)
+	s.certRoutes(mux)
 	mux.HandleFunc("GET /{$}", s.home)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/" {
-			mux.ServeHTTP(w, r) // the status page needs no admin certificate
+		if r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/admin/") {
+			// The status page and its forms are for browsers, which have
+			// no admin certificate.
+			mux.ServeHTTP(w, r)
 			return
 		}
 		admin, ok := s.authenticate(w, r)

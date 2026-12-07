@@ -1,10 +1,9 @@
 #!/busybox/sh
 # One-shot: create Access Lists, the GitHub Actions and Terraform bots (role,
 # bot and `github` join token each, for GITHUB_REPOSITORY) and install the
-# SCIM plugin (none of which --bootstrap can create), create the Cisco ISE
-# integration and discovery config and export the integration's CA, issue an
-# identity for Terraform (terraform/aws-discovery), then write the SCIM bearer
-# token to /scim/token for the simulator.
+# SCIM plugin (none of which --bootstrap can create), issue an identity for
+# Terraform (terraform/aws-discovery), then write the SCIM bearer token to
+# /scim/token for the simulator.
 set -e
 # Runs in Teleport's network namespace, so tctl reaches Auth on localhost.
 tctl() { /usr/local/bin/tctl -c /etc/teleport/teleport.yaml "$@"; }
@@ -30,15 +29,6 @@ echo "GitHub Actions bot ready for $GITHUB_REPOSITORY"
 sed "s|\${GITHUB_REPOSITORY}|$GITHUB_REPOSITORY|g" "/terraform-demo-resources.yaml" > "/tmp/terraform-demo-resources.yaml"
 tctl create -f "/tmp/terraform-demo-resources.yaml"
 echo "Terraform bot ready for $GITHUB_REPOSITORY"
-
-# Cisco ISE discovery: the integration (which creates its client CA) and the
-# discovery config, then the CA for the simulated ISE to trust. --force updates
-# an existing integration's spec and keeps its CA.
-tctl create --force -f /cisco-ise.yaml
-# Retried: the export reads the integration from Auth's cache, which lags.
-until tctl auth export --type=cisco-ise --integration=cisco-ise > /cisco-ise-ca/ca.pem.tmp; do echo "retrying..."; sleep 2; done
-mv /cisco-ise-ca/ca.pem.tmp /cisco-ise-ca/ca.pem
-echo "Cisco ISE integration ready; its CA written to /cisco-ise-ca/ca.pem"
 
 # Postgres TLS cert signed by Teleport's DB CA (Teleport authenticates with
 # client certs). Files must be readable by the postgres user (uid 999), and
