@@ -1,0 +1,53 @@
+# The agent that serves Cisco network devices, step 3 of the Cisco guide. It's
+# the agent that the web UI's Deploy an Access Agent flow (/web/cisco/deploy-agent)
+# installs with the default scope, teleport.dev/vendor: cisco: the same services,
+# discovery group and app labels, and a join token with the same bouncer label
+# (teleport/cisco-resources.yaml, created by teleport-setup).
+#
+# Requires a Teleport built with bouncers (TELEPORT_IMAGE=teleport-ent:cisco-discovery):
+# the release image doesn't start with bouncer_service.
+version: v3
+teleport:
+  nodename: cisco-agent
+  data_dir: /var/lib/teleport
+  proxy_server: teleport.localhost:3080
+  join_params:
+    method: token
+    token_name: cisco-agent-workshop-token
+  # Health endpoints for the compose healthcheck (/readyz); not published
+  diag_addr: 0.0.0.0:3000
+  log:
+    output: stderr
+    severity: INFO
+
+# Its unix socket goes in data_dir, and Docker Desktop's bind mounts don't
+# support sockets.
+debug_service:
+  enabled: false
+auth_service:
+  enabled: false
+proxy_service:
+  enabled: false
+ssh_service:
+  enabled: false
+
+# Connects users to Cisco network devices over SSH with X.509 certificates.
+# Cisco devices are reachable only through a bouncer, and the bouncer matcher
+# in teleport/cisco-resources.yaml lets this one serve every Cisco device.
+bouncer_service:
+  enabled: true
+
+# Runs the Cisco ISE integrations you create: the web UI's default discovery
+# group for them is `cisco`. ISE discovery enrolls devices as SSH servers once
+# they're configured for X.509 SSH, or as TCP apps when that fails.
+discovery_service:
+  enabled: true
+  discovery_group: cisco
+  poll_interval: 1m   # default 5m; shorter so new devices show up quickly
+
+# Serves the TCP apps for devices that can't use X.509 SSH.
+app_service:
+  enabled: true
+  resources:
+    - labels:
+        teleport.dev/vendor: cisco

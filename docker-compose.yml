@@ -65,6 +65,10 @@ services:
       # AWS endpoint and console (Terraform on the host; Teleport uses the network)
       - "127.0.0.1:12443:12443"
       - "127.0.0.1:13443:13443"   # Cisco ISE status page (browser; Teleport uses the network)
+      # The switch's SSH, for `tctl cisco provision` on the host (port 2222,
+      # not 22, to stay clear of macOS Remote Login). Teleport uses port 22 on
+      # the network.
+      - "127.0.0.1:2222:22"
     networks:
       default:
         aliases:
@@ -194,12 +198,38 @@ services:
       - ./teleport/access-lists.yaml:/access-lists.yaml:ro
       - ./teleport/gha-demo-resources.yaml:/gha-demo-resources.yaml:ro
       - ./teleport/terraform-demo-resources.yaml:/terraform-demo-resources.yaml:ro
+      - ./teleport/cisco-resources.yaml:/cisco-resources.yaml:ro
       - ./data/teleport:/var/lib/teleport
       - ./data/scim-token:/scim
       - ./data/pg-certs:/pg-certs
       - ./data/terraform:/terraform      # identity for terraform/aws-discovery
       - ./certs:/etc/teleport/certs:ro   # tctl checks the https_keypairs in teleport.yaml exist
       - ./certs/ca:/mkcert-ca:ro
+
+  # The agent for Cisco network devices (Bouncer, Discovery in group `cisco`,
+  # and App services), as the Cisco guide's Deploy an Access Agent step would
+  # install it. Needs a Teleport built with bouncers
+  # (TELEPORT_IMAGE=teleport-ent:cisco-discovery); the release image doesn't
+  # start with its config.
+  cisco-agent:
+    image: ${TELEPORT_IMAGE:-public.ecr.aws/gravitational/teleport-ent-distroless-debug:19.0.1}
+    container_name: cisco-agent
+    hostname: cisco-agent
+    restart: unless-stopped
+    depends_on:
+      teleport-setup:
+        condition: service_completed_successfully   # creates its join token
+    environment:
+      # mkcert CA: the proxy at teleport.localhost and the ISE API at ise.localhost
+      SSL_CERT_DIR: /etc/ssl/certs:/mkcert-ca
+    volumes:
+      - ./teleport/cisco-agent.yaml:/etc/teleport/teleport.yaml:ro
+      - ./data/cisco-agent:/var/lib/teleport
+      - ./certs/ca:/mkcert-ca:ro
+    healthcheck:   # diag_addr in cisco-agent.yaml; not published
+      test: ["CMD", "/busybox/wget", "-q", "-O-", "http://127.0.0.1:3000/readyz"]
+      interval: 3s
+      start_period: 60s
 
   postgres:
     image: postgres:17

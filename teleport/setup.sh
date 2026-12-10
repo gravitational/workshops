@@ -30,6 +30,15 @@ sed "s|\${GITHUB_REPOSITORY}|$GITHUB_REPOSITORY|g" "/terraform-demo-resources.ya
 tctl create -f "/tmp/terraform-demo-resources.yaml"
 echo "Terraform bot ready for $GITHUB_REPOSITORY"
 
+# Join token of the cisco-agent container and the bouncer matcher for Cisco
+# network devices, which are reachable only through a bouncer. Teleport
+# releases without bouncers reject both, so skip them.
+if tctl create --force -f /cisco-resources.yaml; then
+  echo "Cisco agent token and bouncer matcher ready"
+else
+  echo "Skipping the Cisco agent token and bouncer matcher: this Teleport doesn't support bouncers"
+fi
+
 # Postgres TLS cert signed by Teleport's DB CA (Teleport authenticates with
 # client certs). Files must be readable by the postgres user (uid 999), and
 # the key private to it.

@@ -30,9 +30,12 @@ stack.
 
 ### Teleport Image
 
-Teleport runs from the Teleport Enterprise release image by default. Cisco ISE
-discovery needs Teleport built from source with the `charles/cisco-discovery`
-branch of `gravitational/core`. Building it needs what any Teleport web UI
+Teleport needs to be built from source with the `charles/cisco-discovery`
+branch of `gravitational/core`, for Cisco ISE discovery and the bouncer that
+connects users to Cisco devices. `TELEPORT_IMAGE` defaults to the Teleport
+Enterprise release image, which runs everything except the `cisco-agent`
+container: it doesn't start with `teleport/cisco-agent.yaml` (it has no
+`bouncer_service`). Building it needs what any Teleport web UI
 build needs (pnpm and the Rust wasm toolchain) plus Docker:
 
 ```
@@ -84,7 +87,7 @@ Terraform, using:
 |---|---|
 | Cisco ISE API endpoint | `ise.localhost:13443` |
 | Cisco ISE admin username | `teleport-discovery` (the simulated ISE's only ERS admin) |
-| Discovery group | `cloud-discovery-group` (shared with EC2 and EKS discovery) |
+| Discovery group | `cisco`, the default (the `cisco-agent` container's group) |
 | Private CA | not needed: Teleport trusts the mkcert certificate ISE serves |
 
 The simulated ISE's APIs, its device admin policies and its admin user are
@@ -100,11 +103,46 @@ The simulated ISE keeps its trusted certificates in
 `data/cisco-ise-ca/ca.pem` and reads it on every request, so you can also
 write the export there.
 
-The Discovery Service (polling every minute) then reads the inventory, sets up
+The Discovery Service in `cisco-agent` (polling every minute) then reads the inventory, sets up
 ISE's provisioning access, logs in to the switch with a temporary ISE user and
 enrolls it. Watch it with `docker compose logs -f simulator` (ISE API calls
 and TACACS+ decisions). Set `SWITCH_PASSWORD` to also allow a local login to
 the switch (any user name).
+
+To provision the switch yourself, as for a switch you enroll manually, run
+`tctl cisco provision` (from the `charles/cisco-discovery` build, for your
+computer) against its SSH port, published on `localhost:2222`. Give the port
+with an `ssh://` destination: the command passes the destination to `ssh`.
+The switch accepts any RSA key at privilege 15, or `SWITCH_PASSWORD`. `--host`
+must be the name you enroll it under, since the bouncer checks the switch's
+host certificate against it:
+
+```
+docker compose exec teleport tctl tokens add --type=node --ttl=15m
+tctl cisco provision ssh://admin@localhost:2222 --host=<name> \
+  --proxy=teleport.localhost:3080 --token=<token>
+```
+
+There's one simulated switch, with one host certificate, so provisioning it
+under another name breaks the node Cisco ISE discovery enrolled (restarting
+the simulator resets it).
+
+Teleport reaches the switch only through a bouncer. The `cisco-agent`
+container (`teleport/cisco-agent.yaml`) runs the agent that the web UI's
+**Deploy an Access Agent** flow (`/web/cisco/deploy-agent`) installs with the
+default scope, `teleport.dev/vendor: cisco`: the Bouncer, Discovery (group
+`cisco`) and App services. `teleport-setup` creates what that flow creates
+(`teleport/cisco-resources.yaml`):
+
+- the agent's join token, whose bouncer label `teleport.dev/bouncer-group` is
+  the flow's hash of the scope labels;
+- the bouncer matcher `cisco-devices`, which lets the bouncers with that label
+  serve every server labeled `teleport.dev/vendor: cisco`.
+
+So walking through the flow with the default scope reuses that matcher, and
+there's no need to run the install script it generates (it installs release
+Teleport, without bouncers, as a systemd service). The bouncer logs in to the
+switch with an X.509 SSH certificate.
 
 ## GitHub Actions → Kubernetes (simulated GHES)
 
