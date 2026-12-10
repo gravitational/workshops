@@ -134,10 +134,9 @@ default scope, `teleport.dev/vendor: cisco`: the Bouncer, Discovery (group
 `cisco`) and App services. `teleport-setup` creates what that flow creates
 (`teleport/cisco-resources.yaml`):
 
-- the agent's join token, whose bouncer label `teleport.dev/bouncer-group` is
-  the flow's hash of the scope labels;
-- the bouncer matcher `cisco-devices`, which lets the bouncers with that label
-  serve every server labeled `teleport.dev/vendor: cisco`.
+- the agent's join token, whose bouncer labels are the scope labels;
+- the bouncer matcher `cisco-devices`, which lets the bouncers labeled
+  `teleport.dev/vendor: cisco` serve every server with that label.
 
 So walking through the flow with the default scope reuses that matcher, and
 there's no need to run the install script it generates (it installs release

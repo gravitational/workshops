@@ -1,11 +1,9 @@
 # Created by teleport-setup: what the web UI's Deploy an Access Agent flow
 # (/web/cisco/deploy-agent) creates for the default scope, teleport.dev/vendor: cisco.
-#
-# The flow labels the agent's join token with teleport.dev/bouncer-group, a
-# hash of the scope labels: the first 16 bytes of the SHA-256 of
-#   [["teleport.dev/vendor","cisco"]]
-# Because the label and the matcher spec are the same as the flow's, running
-# the flow with the default scope reuses this matcher instead of adding one.
+# The flow gives the agent's join token the scope labels as bouncer labels, and
+# creates a matcher that selects both bouncers and devices by the scope labels.
+# Because the matcher spec is the same as the flow's, running the flow with the
+# default scope reuses this matcher instead of adding one.
 
 # Join token of the cisco-agent container (teleport/cisco-agent.yaml). A
 # bouncer's labels are the immutable bouncer labels of its join token.
@@ -18,19 +16,19 @@ spec:
   join_method: token
   immutable_labels:
     bouncer:
-      teleport.dev/bouncer-group: 3e880f953ce647bbac8c5fe8d65c1d5b
+      teleport.dev/vendor: cisco
 ---
-# Lets the bouncers in that group serve every Cisco device: the switches Cisco
-# ISE discovery enrolls and the ones enrolled in the web UI, which all have
-# the label teleport.dev/vendor: cisco.
+# Lets the bouncers labeled teleport.dev/vendor: cisco serve every Cisco
+# device: the switches Cisco ISE discovery enrolls and the ones enrolled in the
+# web UI, which all have that label too.
 kind: bouncer_matcher
 version: v1
 metadata:
   name: cisco-devices
 spec:
   bouncer_labels:
-    - name: teleport.dev/bouncer-group
-      values: [3e880f953ce647bbac8c5fe8d65c1d5b]
+    - name: teleport.dev/vendor
+      values: [cisco]
   server_labels:
     - name: teleport.dev/vendor
       values: [cisco]
