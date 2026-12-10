@@ -3,7 +3,7 @@ CERTS := certs
 TELEPORT_VERSION ?= 19.0.1
 TELEPORT_BASE_IMAGE ?= public.ecr.aws/gravitational/teleport-ent-distroless-debug:$(TELEPORT_VERSION)
 TELEPORT_IMAGE ?= $(TELEPORT_BASE_IMAGE)
-export TELEPORT_IMAGE
+export TELEPORT_IMAGE TELEPORT_VERSION
 
 .PHONY: up
 up:

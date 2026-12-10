@@ -395,3 +395,23 @@ Teleport also discovers `workshop-eks`. It creates an access entry for the
 integration's role, installs teleport-kube-agent into the cluster with Helm,
 and the agent joins Teleport as Kubernetes cluster `workshop-eks`. Try it with
 `tsh kube login workshop-eks` and `kubectl get nodes`.
+
+## Self-hosted server and web app
+
+Two containers for enrolling infrastructure outside a cloud account:
+
+- `linux-host` is a self-hosted Ubuntu server with systemd and no Teleport.
+  Enroll it with the Web UI's guided flow (**Enroll New Resource** →
+  **Ubuntu 18.04+**): run the install command it shows in
+  `docker compose exec linux-host bash`. The server joins as `linux-host`.
+- `echo-app` is a web app at `http://echo-app` that responds with the request
+  it received, headers included. The `teleport` container's Application
+  Service serves app resources labeled `env: docker`, so registering the app
+  is a `tctl create` of an `app` resource with `uri: http://echo-app` and that
+  label. It's then at https://echo.teleport.localhost:3080.
+
+Install scripts install the Teleport version of the cluster's agent rollout:
+`teleport-setup` creates an `autoupdate_version` resource with
+`AGENT_VERSION` (`TELEPORT_VERSION`, 19.0.1 by default), with updates
+disabled. Without it, scripts install the cluster's own version, and a
+`TELEPORT_IMAGE` built from source has a version that isn't published.

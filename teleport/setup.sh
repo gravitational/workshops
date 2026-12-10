@@ -30,6 +30,28 @@ sed "s|\${GITHUB_REPOSITORY}|$GITHUB_REPOSITORY|g" "/terraform-demo-resources.ya
 tctl create -f "/tmp/terraform-demo-resources.yaml"
 echo "Terraform bot ready for $GITHUB_REPOSITORY"
 
+# The Teleport version that install scripts install on agents, such as the
+# Web UI's server install script that the self-hosted enrollment guide runs on
+# linux-host. Without it, scripts install the cluster's own version, which
+# isn't published when TELEPORT_IMAGE is built from source. With this
+# resource, Auth creates an agent rollout, and scripts install AGENT_VERSION
+# with the teleport-update binary. Updates stay off (mode: disabled).
+: "${AGENT_VERSION:?AGENT_VERSION must be set (a released Teleport version)}"
+cat > /tmp/autoupdate-version.yaml <<EOF
+kind: autoupdate_version
+version: v1
+metadata:
+  name: autoupdate-version
+spec:
+  agents:
+    start_version: $AGENT_VERSION
+    target_version: $AGENT_VERSION
+    schedule: immediate
+    mode: disabled
+EOF
+tctl create --force -f /tmp/autoupdate-version.yaml
+echo "Install scripts install Teleport $AGENT_VERSION on agents"
+
 # Join token of the cisco-agent container and the bouncer matcher for Cisco
 # network devices, which are reachable only through a bouncer. Teleport
 # releases without bouncers reject both, so skip them.

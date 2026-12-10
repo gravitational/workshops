@@ -34,6 +34,11 @@ name: teleport
 #   ec2-web-1        a simulated EC2 instance (Ubuntu + systemd, no Teleport):
 #                    EC2 discovery installs Teleport on it through "SSM", and
 #                    it joins with the IAM join method
+#   linux-host       a self-hosted Linux server (Ubuntu + systemd, no
+#                    Teleport): you enroll it with the Web UI's install script
+#   echo-app         a web app that responds with the request it received
+#                    (http://echo-app): you register it as an app resource,
+#                    which the teleport container's Application Service serves
 #
 # Prerequisite: `make certs` (browser-trusted TLS certs in ./certs, via mkcert).
 #
@@ -192,6 +197,9 @@ services:
     environment:
       SSL_CERT_DIR: /etc/ssl/certs:/mkcert-ca   # tctl dials the proxy's mkcert cert
       GITHUB_REPOSITORY: ${GITHUB_REPOSITORY:-example-org/teleport-k8s-demo}   # the join tokens allow this repo
+      # The released version that install scripts put on agents (setup.sh);
+      # the release image's own version by default.
+      AGENT_VERSION: ${TELEPORT_VERSION:-19.0.1}
     volumes:
       - ./teleport/teleport.yaml:/etc/teleport/teleport.yaml:ro
       - ./teleport/setup.sh:/setup.sh:ro
@@ -344,6 +352,29 @@ services:
         condition: service_healthy
     volumes:
       - ./certs/ca/mkcert-ca.pem:/usr/local/share/ca-certificates/mkcert-ca.crt:ro
+
+  # A self-hosted Linux server for the self-hosted enrollment guide: run the
+  # Web UI's install script in it (`docker compose exec linux-host bash`).
+  linux-host:
+    build: ./linux-host
+    container_name: linux-host
+    hostname: linux-host
+    restart: unless-stopped
+    privileged: true                  # systemd
+    tmpfs: [/run, /run/lock]
+    volumes:
+      - ./certs/ca/mkcert-ca.pem:/usr/local/share/ca-certificates/mkcert-ca.crt:ro
+
+  # A web app that responds with the request it received: method, path and
+  # headers, such as the Teleport-Jwt-Assertion header Teleport adds. Not
+  # published: reach it through Teleport after registering it as an app
+  # resource with uri http://echo-app (teleport.yaml's app_service serves
+  # apps labeled env: docker).
+  echo-app:
+    image: traefik/whoami:v1.10.3
+    container_name: echo-app
+    hostname: echo-app
+    restart: unless-stopped
 
   # A simulated EKS cluster ("workshop-eks" in the simulated AWS account): a
   # k3s cluster whose API server is on 443 under an EKS-style name. It

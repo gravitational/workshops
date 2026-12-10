@@ -56,6 +56,14 @@ kubernetes_service:
   labels:
     env: docker
 
+# Serves the app resources labeled env: docker, such as the echo-app web app
+# that the self-hosted enrollment guide registers with `tctl create`.
+app_service:
+  enabled: true
+  resources:
+    - labels:
+        env: docker
+
 # Auto-discovery, standing in for the Discovery Service that Teleport Cloud
 # runs. Runs the discovery_configs in this group: the EC2 and EKS ones
 # terraform/aws-discovery creates, whose AWS API calls go to the simulated AWS
