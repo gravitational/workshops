@@ -3,9 +3,6 @@
 # installs with the default scope, teleport.dev/vendor: cisco: the same services,
 # discovery group and app labels, and a join token with the same bouncer label
 # (teleport/cisco-resources.yaml, created by teleport-setup).
-#
-# Requires a Teleport built with bouncers (TELEPORT_IMAGE=teleport-ent:cisco-discovery):
-# the release image doesn't start with bouncer_service.
 version: v3
 teleport:
   nodename: cisco-agent

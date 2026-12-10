@@ -30,22 +30,11 @@ stack.
 
 ### Teleport Image
 
-Teleport needs to be built from source with the `charles/cisco-discovery`
-branch of `gravitational/core`, for Cisco ISE discovery and the bouncer that
-connects users to Cisco devices. `TELEPORT_IMAGE` defaults to the Teleport
-Enterprise release image, which runs everything except the `cisco-agent`
-container: it doesn't start with `teleport/cisco-agent.yaml` (it has no
-`bouncer_service`). Building it needs what any Teleport web UI
-build needs (pnpm and the Rust wasm toolchain) plus Docker:
-
-```
-git -C ~/src/core fetch origin charles/cisco-discovery
-git -C ~/src/core worktree add ../core-cisco-discovery origin/charles/cisco-discovery
-make teleport-image TELEPORT_SRC=~/src/core-cisco-discovery
-```
-
-Then run it by setting `TELEPORT_IMAGE`:
-`make up TELEPORT_IMAGE=teleport-ent:cisco-discovery`.
+The stack runs the Teleport Enterprise release image,
+`public.ecr.aws/gravitational/teleport-ent-distroless-debug:$TELEPORT_VERSION`
+(`TELEPORT_VERSION` is 19.0.1 by default). Set `TELEPORT_VERSION` to run
+another release, or `TELEPORT_IMAGE` to run any other image:
+`make up TELEPORT_IMAGE=<image>`.
 
 ## Run
 
@@ -110,8 +99,7 @@ and TACACS+ decisions). Set `SWITCH_PASSWORD` to also allow a local login to
 the switch (any user name).
 
 To provision the switch yourself, as for a switch you enroll manually, run
-`tctl cisco provision` (from the `charles/cisco-discovery` build, for your
-computer) against its SSH port, published on `localhost:2222`. Give the port
+`tctl cisco provision` on your computer against its SSH port, published on `localhost:2222`. Give the port
 with an `ssh://` destination: the command passes the destination to `ssh`.
 The switch accepts any RSA key at privilege 15, or `SWITCH_PASSWORD`. `--host`
 must be the name you enroll it under, since the bouncer checks the switch's
@@ -139,8 +127,8 @@ default scope, `teleport.dev/vendor: cisco`: the Bouncer, Discovery (group
   `teleport.dev/vendor: cisco` serve every server with that label.
 
 So walking through the flow with the default scope reuses that matcher, and
-there's no need to run the install script it generates (it installs release
-Teleport, without bouncers, as a systemd service). The bouncer logs in to the
+there's no need to run the install script it generates: `cisco-agent` is
+that agent. The bouncer logs in to the
 switch with an X.509 SSH certificate.
 
 ## GitHub Actions → Kubernetes (simulated GHES)
@@ -412,6 +400,8 @@ Two containers for enrolling infrastructure outside a cloud account:
 
 Install scripts install the Teleport version of the cluster's agent rollout:
 `teleport-setup` creates an `autoupdate_version` resource with
-`AGENT_VERSION` (`TELEPORT_VERSION`, 19.0.1 by default), with updates
-disabled. Without it, scripts install the cluster's own version, and a
-`TELEPORT_IMAGE` built from source has a version that isn't published.
+`AGENT_VERSION` (by default `TELEPORT_VERSION`, 19.0.1), with updates
+disabled. Without it, scripts install the cluster's own version, which isn't
+published when `TELEPORT_IMAGE` is a dev build. With a dev build, set
+`AGENT_VERSION` to a released version:
+`make up TELEPORT_IMAGE=<image> AGENT_VERSION=<version>`.

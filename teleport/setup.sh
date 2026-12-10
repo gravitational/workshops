@@ -33,9 +33,9 @@ echo "Terraform bot ready for $GITHUB_REPOSITORY"
 # The Teleport version that install scripts install on agents, such as the
 # Web UI's server install script that the self-hosted enrollment guide runs on
 # linux-host. Without it, scripts install the cluster's own version, which
-# isn't published when TELEPORT_IMAGE is built from source. With this
-# resource, Auth creates an agent rollout, and scripts install AGENT_VERSION
-# with the teleport-update binary. Updates stay off (mode: disabled).
+# isn't published when TELEPORT_IMAGE is a dev build. With this resource,
+# Auth creates an agent rollout, and scripts install AGENT_VERSION with the
+# teleport-update binary. Updates stay off (mode: disabled).
 : "${AGENT_VERSION:?AGENT_VERSION must be set (a released Teleport version)}"
 cat > /tmp/autoupdate-version.yaml <<EOF
 kind: autoupdate_version
@@ -53,13 +53,9 @@ tctl create --force -f /tmp/autoupdate-version.yaml
 echo "Install scripts install Teleport $AGENT_VERSION on agents"
 
 # Join token of the cisco-agent container and the bouncer matcher for Cisco
-# network devices, which are reachable only through a bouncer. Teleport
-# releases without bouncers reject both, so skip them.
-if tctl create --force -f /cisco-resources.yaml; then
-  echo "Cisco agent token and bouncer matcher ready"
-else
-  echo "Skipping the Cisco agent token and bouncer matcher: this Teleport doesn't support bouncers"
-fi
+# network devices, which are reachable only through a bouncer.
+tctl create --force -f /cisco-resources.yaml
+echo "Cisco agent token and bouncer matcher ready"
 
 # Postgres TLS cert signed by Teleport's DB CA (Teleport authenticates with
 # client certs). Files must be readable by the postgres user (uid 999), and
