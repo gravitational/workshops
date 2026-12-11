@@ -30,11 +30,13 @@ stack.
 
 ### Teleport Image
 
-The stack runs the Teleport Enterprise release image,
-`public.ecr.aws/gravitational/teleport-ent-distroless-debug:$TELEPORT_VERSION`
-(`TELEPORT_VERSION` is 19.0.1 by default). Set `TELEPORT_VERSION` to run
-another release, or `TELEPORT_IMAGE` to run any other image:
-`make up TELEPORT_IMAGE=<image>`.
+The stack runs the Teleport Enterprise image
+`$TELEPORT_REGISTRY/teleport-ent-distroless-debug:$TELEPORT_VERSION`. By
+default that's the dev build `19.1.0-dev.cisco.1`, the first with Cisco ISE
+discovery and bouncers, from the staging registry
+`public.ecr.aws/gravitational-staging`. To run a release, set both:
+`make up TELEPORT_REGISTRY=public.ecr.aws/gravitational TELEPORT_VERSION=<version>`.
+Set `TELEPORT_IMAGE` to run any other image: `make up TELEPORT_IMAGE=<image>`.
 
 ## Run
 
@@ -308,9 +310,10 @@ The join token only allows the workflow named `Terraform`, on
 
 ### Notes
 
-- The provider version in `main.tf` is pinned to `19.0.1`, the default
-  `TELEPORT_VERSION`. If you run the stack with a different
-  `TELEPORT_VERSION`, change `version` in `main.tf` to match.
+- The provider version in `main.tf` is pinned to `19.0.1`, a release of the
+  same major version as the cluster: Teleport doesn't publish providers for
+  dev builds. If you run the stack with another major version, change
+  `version` in `main.tf` to match.
 - The state lives in `data/terraform-state` on your machine (the runner sets
   `TF_STATE_PATH`), so it survives restarts of `ci-runner`. `make clean`
   deletes it along with the rest of `./data`. On real GitHub, each job starts
@@ -400,8 +403,10 @@ Two containers for enrolling infrastructure outside a cloud account:
 
 Install scripts install the Teleport version of the cluster's agent rollout:
 `teleport-setup` creates an `autoupdate_version` resource with
-`AGENT_VERSION` (by default `TELEPORT_VERSION`, 19.0.1), with updates
-disabled. Without it, scripts install the cluster's own version, which isn't
-published when `TELEPORT_IMAGE` is a dev build. With a dev build, set
-`AGENT_VERSION` to a released version:
+`AGENT_VERSION` (by default `TELEPORT_VERSION`), with updates disabled.
+Scripts then install it with the `teleport-update` binary from Teleport's CDN,
+the staging CDN for a dev build such as the default. Without it, scripts
+install the cluster's version from Teleport's package repositories, which
+don't have dev builds. With a custom image whose version isn't published, set
+`AGENT_VERSION` to a published version:
 `make up TELEPORT_IMAGE=<image> AGENT_VERSION=<version>`.

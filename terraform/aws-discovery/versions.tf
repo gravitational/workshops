@@ -8,7 +8,7 @@ terraform {
     }
     teleport = {
       source  = "terraform.releases.teleport.dev/gravitational/teleport"
-      version = "19.0.1" # match the cluster (TELEPORT_VERSION in the Makefile)
+      version = "19.0.1"
     }
   }
 }

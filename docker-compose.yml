@@ -13,8 +13,9 @@ name: teleport
 #                      Cisco ISE                  https://ise.localhost:13443
 #                      an IOS XE switch it lists  SSH on port 22
 #   teleport         Auth + Proxy + Node + DB + App + Discovery, bootstrapped
-#                    https://teleport.localhost:3080. TELEPORT_VERSION picks
-#                    another release, TELEPORT_IMAGE any other image
+#                    https://teleport.localhost:3080. TELEPORT_VERSION and
+#                    TELEPORT_REGISTRY pick another build, TELEPORT_IMAGE any
+#                    other image
 #   teleport-setup   one-shot: creates Access Lists, the GitHub Actions and
 #                    Terraform bots with their roles and join tokens, installs
 #                    the SCIM plugin, shares the SCIM token with the simulator,
@@ -143,7 +144,7 @@ services:
       start_period: 120s
 
   teleport:
-    image: ${TELEPORT_IMAGE:-public.ecr.aws/gravitational/teleport-ent-distroless-debug:${TELEPORT_VERSION:-19.0.1}}
+    image: ${TELEPORT_IMAGE:-${TELEPORT_REGISTRY:-public.ecr.aws/gravitational-staging}/teleport-ent-distroless-debug:${TELEPORT_VERSION:-19.1.0-dev.cisco.1}}
     container_name: teleport
     hostname: teleport
     restart: unless-stopped
@@ -186,7 +187,7 @@ services:
       start_period: 120s
 
   teleport-setup:
-    image: ${TELEPORT_IMAGE:-public.ecr.aws/gravitational/teleport-ent-distroless-debug:${TELEPORT_VERSION:-19.0.1}}
+    image: ${TELEPORT_IMAGE:-${TELEPORT_REGISTRY:-public.ecr.aws/gravitational-staging}/teleport-ent-distroless-debug:${TELEPORT_VERSION:-19.1.0-dev.cisco.1}}
     container_name: teleport-setup
     depends_on:
       teleport:
@@ -196,10 +197,10 @@ services:
     environment:
       SSL_CERT_DIR: /etc/ssl/certs:/mkcert-ca   # tctl dials the proxy's mkcert cert
       GITHUB_REPOSITORY: ${GITHUB_REPOSITORY:-example-org/teleport-k8s-demo}   # the join tokens allow this repo
-      # The released version that install scripts put on agents (setup.sh):
-      # AGENT_VERSION, else the release image's version. Set it when
-      # TELEPORT_IMAGE is a dev build whose version isn't published.
-      AGENT_VERSION: ${AGENT_VERSION:-${TELEPORT_VERSION:-19.0.1}}
+      # The version that install scripts put on agents (setup.sh):
+      # AGENT_VERSION, else the image's version. Set it when TELEPORT_IMAGE
+      # is a custom build whose version isn't published.
+      AGENT_VERSION: ${AGENT_VERSION:-${TELEPORT_VERSION:-19.1.0-dev.cisco.1}}
     volumes:
       - ./teleport/teleport.yaml:/etc/teleport/teleport.yaml:ro
       - ./teleport/setup.sh:/setup.sh:ro
@@ -218,7 +219,7 @@ services:
   # and App services), as the Cisco guide's Deploy an Access Agent step would
   # install it.
   cisco-agent:
-    image: ${TELEPORT_IMAGE:-public.ecr.aws/gravitational/teleport-ent-distroless-debug:${TELEPORT_VERSION:-19.0.1}}
+    image: ${TELEPORT_IMAGE:-${TELEPORT_REGISTRY:-public.ecr.aws/gravitational-staging}/teleport-ent-distroless-debug:${TELEPORT_VERSION:-19.1.0-dev.cisco.1}}
     container_name: cisco-agent
     hostname: cisco-agent
     restart: unless-stopped

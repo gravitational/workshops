@@ -1,9 +1,11 @@
 CERTS := certs
 
-TELEPORT_VERSION ?= 19.0.1
-TELEPORT_BASE_IMAGE ?= public.ecr.aws/gravitational/teleport-ent-distroless-debug:$(TELEPORT_VERSION)
+TELEPORT_VERSION ?= 19.1.0-dev.cisco.1
+# Dev builds are in the staging registry, releases in public.ecr.aws/gravitational.
+TELEPORT_REGISTRY ?= public.ecr.aws/gravitational-staging
+TELEPORT_BASE_IMAGE ?= $(TELEPORT_REGISTRY)/teleport-ent-distroless-debug:$(TELEPORT_VERSION)
 TELEPORT_IMAGE ?= $(TELEPORT_BASE_IMAGE)
-export TELEPORT_IMAGE TELEPORT_VERSION
+export TELEPORT_IMAGE TELEPORT_VERSION TELEPORT_REGISTRY
 
 .PHONY: up
 up:

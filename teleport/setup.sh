@@ -32,11 +32,12 @@ echo "Terraform bot ready for $GITHUB_REPOSITORY"
 
 # The Teleport version that install scripts install on agents, such as the
 # Web UI's server install script that the self-hosted enrollment guide runs on
-# linux-host. Without it, scripts install the cluster's own version, which
-# isn't published when TELEPORT_IMAGE is a dev build. With this resource,
-# Auth creates an agent rollout, and scripts install AGENT_VERSION with the
-# teleport-update binary. Updates stay off (mode: disabled).
-: "${AGENT_VERSION:?AGENT_VERSION must be set (a released Teleport version)}"
+# linux-host. Without it, scripts install the cluster's version from the
+# package repositories, which don't have dev builds. With this resource, Auth
+# creates an agent rollout, and scripts install AGENT_VERSION with the
+# teleport-update binary from the CDN (the staging CDN for dev builds).
+# Updates stay off (mode: disabled).
+: "${AGENT_VERSION:?AGENT_VERSION must be set (a published Teleport version)}"
 cat > /tmp/autoupdate-version.yaml <<EOF
 kind: autoupdate_version
 version: v1
