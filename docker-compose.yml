@@ -10,8 +10,12 @@ name: teleport
 #                      AWS account (EC2 discovery) https://aws.localhost:12443
 #                        (IAM/STS/EC2/SSM endpoint for Teleport and Terraform,
 #                        and the SSM agent and IMDS of ec2-web-1)
-#   teleport         Auth + Proxy + Node + DB + Discovery, bootstrapped
-#                    https://teleport.localhost:3080
+#                      Cisco ISE                  https://ise.localhost:13443
+#                      an IOS XE switch it lists  SSH on port 22
+#   teleport         Auth + Proxy + Node + DB + App + Discovery, bootstrapped
+#                    https://teleport.localhost:3080. TELEPORT_VERSION and
+#                    TELEPORT_REGISTRY pick another build, TELEPORT_IMAGE any
+#                    other image
 #   teleport-setup   one-shot: creates Access Lists, the GitHub Actions and
 #                    Terraform bots with their roles and join tokens, installs
 #                    the SCIM plugin, shares the SCIM token with the simulator,
@@ -30,6 +34,11 @@ name: teleport
 #   ec2-web-1        a simulated EC2 instance (Ubuntu + systemd, no Teleport):
 #                    EC2 discovery installs Teleport on it through "SSM", and
 #                    it joins with the IAM join method
+#   linux-host       a self-hosted Linux server (Ubuntu + systemd, no
+#                    Teleport): you enroll it with the Web UI's install script
+#   echo-app         a web app that responds with the request it received
+#                    (http://echo-app): you register it as an app resource,
+#                    which the teleport container's Application Service serves
 #
 # Prerequisite: `make certs` (browser-trusted TLS certs in ./certs, via mkcert).
 #
@@ -60,6 +69,11 @@ services:
       - "127.0.0.1:11443:11443"
       # AWS endpoint and console (Terraform on the host; Teleport uses the network)
       - "127.0.0.1:12443:12443"
+      - "127.0.0.1:13443:13443"   # Cisco ISE status page (browser; Teleport uses the network)
+      # The switch's SSH, for `tctl cisco provision` on the host (port 2222,
+      # not 22, to stay clear of macOS Remote Login). Teleport uses port 22 on
+      # the network.
+      - "127.0.0.1:2222:22"
     networks:
       default:
         aliases:
@@ -68,6 +82,7 @@ services:
           - entra.localhost
           - github.localhost                        # Teleport fetches the Actions OIDC keys here
           - aws.localhost                           # Teleport's AWS SDK calls (AWS_ENDPOINT_URL)
+          - ise.localhost                           # Teleport's Cisco ISE integration calls the API here
           # Teleport only calls Microsoft's real hostnames for Entra ID, so on
           # this network they resolve to the simulator (port 443).
           - login.microsoftonline.com
@@ -101,6 +116,16 @@ services:
       AWS_EKS_MANIFEST_DIR: /eks-manifests          # applied by eks-demo's k3s
       SCIM_URL: https://teleport.localhost:3080/v1/webapi/scim/scim
       SCIM_TOKEN_FILE: /scim/token                  # written by teleport-setup
+      # Cisco ISE and its switch. Discovery provisions devices on port 22 at
+      # the address ISE lists: this container's IP.
+      ISE_LISTEN_ADDR: ":13443"
+      # ISE's Trusted Certificates: the CAs trusted for API client certificates,
+      # such as the integration's CA, which you import on ISE's status page.
+      # Until then, ISE rejects API calls.
+      ISE_CLIENT_CA: /cisco-ise-ca/ca.pem
+      ISE_ADMIN_USERS: teleport-discovery           # the integration's api_username (the web UI's default)
+      SWITCH_LISTEN_ADDR: ":22"
+      SWITCH_PASSWORD: ${SWITCH_PASSWORD:-}         # optional local login, for looking around
     volumes:
       - ./simulator:/src:ro
       - ./github/repo:/github-repo:ro               # the simulated repo's contents
@@ -108,6 +133,7 @@ services:
       - ./data/simulator:/data                      # IdP keys, CA, Okta state
       - ./data/simulator-ca:/ca
       - ./data/scim-token:/scim:ro
+      - ./data/cisco-ise-ca:/cisco-ise-ca         # ISE's Trusted Certificates
       - ./certs:/certs:ro
       - ./certs/ca:/mkcert-ca:ro
       - /var/run/docker.sock:/var/run/docker.sock   # AWS_DOCKER_SOCKET
@@ -118,7 +144,7 @@ services:
       start_period: 120s
 
   teleport:
-    image: ${TELEPORT_IMAGE:-public.ecr.aws/gravitational/teleport-ent-distroless-debug:19.0.1}
+    image: ${TELEPORT_IMAGE:-${TELEPORT_REGISTRY:-public.ecr.aws/gravitational-staging}/teleport-ent-distroless-debug:${TELEPORT_VERSION:-19.1.0-dev.cisco.1}}
     container_name: teleport
     hostname: teleport
     restart: unless-stopped
@@ -161,7 +187,7 @@ services:
       start_period: 120s
 
   teleport-setup:
-    image: ${TELEPORT_IMAGE:-public.ecr.aws/gravitational/teleport-ent-distroless-debug:19.0.1}
+    image: ${TELEPORT_IMAGE:-${TELEPORT_REGISTRY:-public.ecr.aws/gravitational-staging}/teleport-ent-distroless-debug:${TELEPORT_VERSION:-19.1.0-dev.cisco.1}}
     container_name: teleport-setup
     depends_on:
       teleport:
@@ -171,18 +197,46 @@ services:
     environment:
       SSL_CERT_DIR: /etc/ssl/certs:/mkcert-ca   # tctl dials the proxy's mkcert cert
       GITHUB_REPOSITORY: ${GITHUB_REPOSITORY:-example-org/teleport-k8s-demo}   # the join tokens allow this repo
+      # The version that install scripts put on agents (setup.sh):
+      # AGENT_VERSION, else the image's version. Set it when TELEPORT_IMAGE
+      # is a custom build whose version isn't published.
+      AGENT_VERSION: ${AGENT_VERSION:-${TELEPORT_VERSION:-19.1.0-dev.cisco.1}}
     volumes:
       - ./teleport/teleport.yaml:/etc/teleport/teleport.yaml:ro
       - ./teleport/setup.sh:/setup.sh:ro
       - ./teleport/access-lists.yaml:/access-lists.yaml:ro
       - ./teleport/gha-demo-resources.yaml:/gha-demo-resources.yaml:ro
       - ./teleport/terraform-demo-resources.yaml:/terraform-demo-resources.yaml:ro
+      - ./teleport/cisco-resources.yaml:/cisco-resources.yaml:ro
       - ./data/teleport:/var/lib/teleport
       - ./data/scim-token:/scim
       - ./data/pg-certs:/pg-certs
       - ./data/terraform:/terraform      # identity for terraform/aws-discovery
       - ./certs:/etc/teleport/certs:ro   # tctl checks the https_keypairs in teleport.yaml exist
       - ./certs/ca:/mkcert-ca:ro
+
+  # The agent for Cisco network devices (Bouncer, Discovery in group `cisco`,
+  # and App services), as the Cisco guide's Deploy an Access Agent step would
+  # install it.
+  cisco-agent:
+    image: ${TELEPORT_IMAGE:-${TELEPORT_REGISTRY:-public.ecr.aws/gravitational-staging}/teleport-ent-distroless-debug:${TELEPORT_VERSION:-19.1.0-dev.cisco.1}}
+    container_name: cisco-agent
+    hostname: cisco-agent
+    restart: unless-stopped
+    depends_on:
+      teleport-setup:
+        condition: service_completed_successfully   # creates its join token
+    environment:
+      # mkcert CA: the proxy at teleport.localhost and the ISE API at ise.localhost
+      SSL_CERT_DIR: /etc/ssl/certs:/mkcert-ca
+    volumes:
+      - ./teleport/cisco-agent.yaml:/etc/teleport/teleport.yaml:ro
+      - ./data/cisco-agent:/var/lib/teleport
+      - ./certs/ca:/mkcert-ca:ro
+    healthcheck:   # diag_addr in cisco-agent.yaml; not published
+      test: ["CMD", "/busybox/wget", "-q", "-O-", "http://127.0.0.1:3000/readyz"]
+      interval: 3s
+      start_period: 60s
 
   postgres:
     image: postgres:17
@@ -297,6 +351,29 @@ services:
         condition: service_healthy
     volumes:
       - ./certs/ca/mkcert-ca.pem:/usr/local/share/ca-certificates/mkcert-ca.crt:ro
+
+  # A self-hosted Linux server for the self-hosted enrollment guide: run the
+  # Web UI's install script in it (`docker compose exec linux-host bash`).
+  linux-host:
+    build: ./linux-host
+    container_name: linux-host
+    hostname: linux-host
+    restart: unless-stopped
+    privileged: true                  # systemd
+    tmpfs: [/run, /run/lock]
+    volumes:
+      - ./certs/ca/mkcert-ca.pem:/usr/local/share/ca-certificates/mkcert-ca.crt:ro
+
+  # A web app that responds with the request it received: method, path and
+  # headers, such as the Teleport-Jwt-Assertion header Teleport adds. Not
+  # published: reach it through Teleport after registering it as an app
+  # resource with uri http://echo-app (teleport.yaml's app_service serves
+  # apps labeled env: docker).
+  echo-app:
+    image: traefik/whoami:v1.10.3
+    container_name: echo-app
+    hostname: echo-app
+    restart: unless-stopped
 
   # A simulated EKS cluster ("workshop-eks" in the simulated AWS account): a
   # k3s cluster whose API server is on 443 under an EKS-style name. It

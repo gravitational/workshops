@@ -28,6 +28,16 @@ tools may not. As Administrator, add this line to
 Place a valid `license.pem` file in the same directory as the Docker Compose
 stack.
 
+### Teleport Image
+
+The stack runs the Teleport Enterprise image
+`$TELEPORT_REGISTRY/teleport-ent-distroless-debug:$TELEPORT_VERSION`. By
+default that's the dev build `19.1.0-dev.cisco.1`, the first with Cisco ISE
+discovery and bouncers, from the staging registry
+`public.ecr.aws/gravitational-staging`. To run a release, set both:
+`make up TELEPORT_REGISTRY=public.ecr.aws/gravitational TELEPORT_VERSION=<version>`.
+Set `TELEPORT_IMAGE` to run any other image: `make up TELEPORT_IMAGE=<image>`.
+
 ## Run
 
 Run `make up` or `docker compose up` to start the workshop environments. The
@@ -50,9 +60,78 @@ GitHub Enterprise Server, and an AWS account.
 | Entra ID | https://entra.localhost:10443   | https://entra.localhost:10443/sso/saml/metadata |
 | GitHub   | https://github.localhost:11443  | https://github.localhost:11443/_services/token/.well-known/openid-configuration |
 | AWS      | https://aws.localhost:12443     | (API endpoint for IAM, STS, EC2, SSM, EKS and Account; the URL is also its console) |
+| Cisco ISE | https://ise.localhost:13443    | (status page; the ERS and Device Admin APIs need a client certificate) |
 
-If you generated certificates before `aws.localhost` was added, rerun `make
-certs` so your browser and Terraform trust https://aws.localhost:12443.
+If you generated certificates before `aws.localhost` or `ise.localhost` was
+added, rerun `make certs` so your browser and Terraform trust
+https://aws.localhost:12443 and https://ise.localhost:13443.
+
+## Cisco ISE Discovery
+
+The simulator also runs a Cisco ISE (ERS and Device Admin APIs) and the IOS XE
+switch it lists as network device `Simulator`, with SSH on port 22 of the
+simulator container. Nothing is set up in Teleport: create the integration
+yourself, in the web UI (**Enroll New Integration** → **Cisco ISE**) or with
+Terraform, using:
+
+| Setting | Value |
+|---|---|
+| Cisco ISE API endpoint | `ise.localhost:13443` |
+| Cisco ISE admin username | `teleport-discovery` (the simulated ISE's only ERS admin) |
+| Discovery group | `cisco`, the default (the `cisco-agent` container's group) |
+| Private CA | not needed: Teleport trusts the mkcert certificate ISE serves |
+
+The simulated ISE's APIs, its device admin policies and its admin user are
+already set up. What's left is ISE trusting the integration's CA: under
+**Trusted Certificates** on https://ise.localhost:13443, upload or paste the CA
+certificate that the Teleport web UI shows, or that you export with:
+
+```
+docker compose exec teleport tctl auth export --type=cisco-ise --integration=<name>
+```
+
+The simulated ISE keeps its trusted certificates in
+`data/cisco-ise-ca/ca.pem` and reads it on every request, so you can also
+write the export there.
+
+The Discovery Service in `cisco-agent` (polling every minute) then reads the inventory, sets up
+ISE's provisioning access, logs in to the switch with a temporary ISE user and
+enrolls it. Watch it with `docker compose logs -f simulator` (ISE API calls
+and TACACS+ decisions). Set `SWITCH_PASSWORD` to also allow a local login to
+the switch (any user name).
+
+To provision the switch yourself, as for a switch you enroll manually, run
+`tctl cisco provision` on your computer against its SSH port, published on `localhost:2222`. Give the port
+with an `ssh://` destination: the command passes the destination to `ssh`.
+The switch accepts any RSA key at privilege 15, or `SWITCH_PASSWORD`. `--host`
+must be the name you enroll it under, since the bouncer checks the switch's
+host certificate against it:
+
+```
+docker compose exec teleport tctl tokens add --type=node --ttl=15m
+tctl cisco provision ssh://admin@localhost:2222 --host=<name> \
+  --proxy=teleport.localhost:3080 --token=<token>
+```
+
+There's one simulated switch, with one host certificate, so provisioning it
+under another name breaks the node Cisco ISE discovery enrolled (restarting
+the simulator resets it).
+
+Teleport reaches the switch only through a bouncer. The `cisco-agent`
+container (`teleport/cisco-agent.yaml`) runs the agent that the web UI's
+**Deploy an Access Agent** flow (`/web/cisco/deploy-agent`) installs with the
+default scope, `teleport.dev/vendor: cisco`: the Bouncer, Discovery (group
+`cisco`) and App services. `teleport-setup` creates what that flow creates
+(`teleport/cisco-resources.yaml`):
+
+- the agent's join token, whose bouncer labels are the scope labels;
+- the bouncer matcher `cisco-devices`, which lets the bouncers labeled
+  `teleport.dev/vendor: cisco` serve every server with that label.
+
+So walking through the flow with the default scope reuses that matcher, and
+there's no need to run the install script it generates: `cisco-agent` is
+that agent. The bouncer logs in to the
+switch with an X.509 SSH certificate.
 
 ## GitHub Actions → Kubernetes (simulated GHES)
 
@@ -231,9 +310,10 @@ The join token only allows the workflow named `Terraform`, on
 
 ### Notes
 
-- The provider version in `main.tf` is pinned to `19.0.1`, the default
-  `TELEPORT_VERSION`. If you run the stack with a different
-  `TELEPORT_VERSION`, change `version` in `main.tf` to match.
+- The provider version in `main.tf` is pinned to `19.0.1`, a release of the
+  same major version as the cluster: Teleport doesn't publish providers for
+  dev builds. If you run the stack with another major version, change
+  `version` in `main.tf` to match.
 - The state lives in `data/terraform-state` on your machine (the runner sets
   `TF_STATE_PATH`), so it survives restarts of `ci-runner`. `make clean`
   deletes it along with the rest of `./data`. On real GitHub, each job starts
@@ -306,3 +386,27 @@ Teleport also discovers `workshop-eks`. It creates an access entry for the
 integration's role, installs teleport-kube-agent into the cluster with Helm,
 and the agent joins Teleport as Kubernetes cluster `workshop-eks`. Try it with
 `tsh kube login workshop-eks` and `kubectl get nodes`.
+
+## Self-hosted server and web app
+
+Two containers for enrolling infrastructure outside a cloud account:
+
+- `linux-host` is a self-hosted Ubuntu server with systemd and no Teleport.
+  Enroll it with the Web UI's guided flow (**Enroll New Resource** →
+  **Ubuntu 18.04+**): run the install command it shows in
+  `docker compose exec linux-host bash`. The server joins as `linux-host`.
+- `echo-app` is a web app at `http://echo-app` that responds with the request
+  it received, headers included. The `teleport` container's Application
+  Service serves app resources labeled `env: docker`, so registering the app
+  is a `tctl create` of an `app` resource with `uri: http://echo-app` and that
+  label. It's then at https://echo.teleport.localhost:3080.
+
+Install scripts install the Teleport version of the cluster's agent rollout:
+`teleport-setup` creates an `autoupdate_version` resource with
+`AGENT_VERSION` (by default `TELEPORT_VERSION`), with updates disabled.
+Scripts then install it with the `teleport-update` binary from Teleport's CDN,
+the staging CDN for a dev build such as the default. Without it, scripts
+install the cluster's version from Teleport's package repositories, which
+don't have dev builds. With a custom image whose version isn't published, set
+`AGENT_VERSION` to a published version:
+`make up TELEPORT_IMAGE=<image> AGENT_VERSION=<version>`.

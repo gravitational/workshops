@@ -1,8 +1,11 @@
 CERTS := certs
 
-TELEPORT_VERSION ?= 19.0.1
-TELEPORT_IMAGE ?= public.ecr.aws/gravitational/teleport-ent-distroless-debug:$(TELEPORT_VERSION)
-export TELEPORT_IMAGE
+TELEPORT_VERSION ?= 19.1.0-dev.cisco.1
+# Dev builds are in the staging registry, releases in public.ecr.aws/gravitational.
+TELEPORT_REGISTRY ?= public.ecr.aws/gravitational-staging
+TELEPORT_BASE_IMAGE ?= $(TELEPORT_REGISTRY)/teleport-ent-distroless-debug:$(TELEPORT_VERSION)
+TELEPORT_IMAGE ?= $(TELEPORT_BASE_IMAGE)
+export TELEPORT_IMAGE TELEPORT_VERSION TELEPORT_REGISTRY
 
 .PHONY: up
 up:
@@ -32,6 +35,6 @@ certs:
 	mkdir -p $(CERTS)/ca
 	mkcert -cert-file $(CERTS)/localhost.pem -key-file $(CERTS)/localhost-key.pem \
 		teleport.localhost '*.teleport.localhost' \
-		duo.localhost okta.localhost entra.localhost github.localhost aws.localhost \
+		duo.localhost okta.localhost entra.localhost github.localhost aws.localhost ise.localhost \
 		localhost 127.0.0.1 ::1
 	cp "$$(mkcert -CAROOT)/rootCA.pem" $(CERTS)/ca/mkcert-ca.pem
